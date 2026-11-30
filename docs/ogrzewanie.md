@@ -117,7 +117,12 @@ tymczasowy.
    (CO oraz CWU w sekcji „Czujniki”). W karcie **Pompa ładująca CWU** wybierz, skąd grzana jest wężownica
    (z bufora czy z kotła); progi startowe zwykle nie wymagają zmian.
    Przełącz tryb na **Ręczne** i sprawdź kierunek: „Cieplej 5 s” musi podnosić temperaturę zasilania
-   (jeśli nie — zaznacz „Odwróć kierunek”). Potem **Kalibruj zawór** (dojazd do pełnego zamknięcia).
+   (jeśli nie — zaznacz „Odwróć kierunek”). Potem **Kalibruj zawór** (dojazd do pełnego zamknięcia, czas
+   przebiegu + 10 s). W trakcie przycisk pokazuje „Kalibracja trwa…” z odliczaniem, a ponowne kliknięcie nie
+   zaczyna jej od nowa. Jeśli zawór był już zamknięty, siłownik stoi na krańcówce i ruchu nie widać.
+   Sprawdź też, czy przy 100 % (Ręczne → suwak „Otwarcie zaworu”) skala na zaworze pokazuje pełne otwarcie
+   od strony bufora. Jeśli przy 100 % zasilanie jest dużo chłodniejsze niż góra bufora, siłownik jest
+   zamontowany z przesunięciem albo przepływ z bufora jest dławiony (zawór kulowy, filtr).
 5. Ustaw krzywą grzewczą (podgląd na wykresie), granicę grzania, temperaturę zadaną w domu na dzień i ewentualnie na noc, potem tryb **Automatyczne**.
 6. (Shelly) **Skrypt bezpieczeństwa → Sprawdź → Zainstaluj.**
 7. Wykonaj testy odbiorowe (niżej).

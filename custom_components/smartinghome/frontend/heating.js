@@ -1338,7 +1338,9 @@ class SmartingHomeHeatingPanel extends HTMLElement {
         ${v.configured && manual ? `<button class="btn sm" data-act="cmd" data-cmd="valve_close" data-seconds="5">◀ Zimniej 5 s</button>
           <button class="btn sm" data-act="cmd" data-cmd="valve_open" data-seconds="5">Cieplej 5 s ▶</button>
           <button class="btn sm" data-act="cmd" data-cmd="valve_stop">■ Stop</button>` : ""}
-        ${v.configured ? `<button class="btn sm" data-act="cmd" data-cmd="valve_home" title="Dojazd do pełnego zamknięcia (ok. ${num(c.valve_run_s, 0)} s)">Kalibruj zawór</button>` : ""}
+        ${v.configured ? (v.homing_s > 0
+          ? `<button class="btn sm" disabled title="Zawór dojeżdża do pełnego zamknięcia">Kalibracja trwa… ${mmss(v.homing_s)}</button>`
+          : `<button class="btn sm" data-act="cmd" data-cmd="valve_home" title="Dojazd do pełnego zamknięcia (ok. ${num((Number(c.valve_run_s) || 0) + 10, 0)} s)">Kalibruj zawór</button>`) : ""}
       </div>${v.configured && manual ? this._valveToHtml(v) : ""}<div class="btns">
         ${pump.configured && manual ? `<button class="btn sm" data-act="cmd" data-cmd="pump_on">Pompa CO ON</button><button class="btn sm" data-act="cmd" data-cmd="pump_off">Pompa CO OFF</button>` : ""}
         ${dpump.configured && manual ? `<button class="btn sm" data-act="cmd" data-cmd="dhw_pump_on">Pompa CWU ON</button><button class="btn sm" data-act="cmd" data-cmd="dhw_pump_off">Pompa CWU OFF</button>` : ""}
@@ -1729,6 +1731,11 @@ class SmartingHomeHeatingPanel extends HTMLElement {
         const msg = { type: "smartinghome/heating/command", action: ds.cmd };
         if (ds.seconds) msg.seconds = Number(ds.seconds);
         this._data = await this._hass.callWS(msg);
+        if (ds.cmd === "valve_home") {
+          const secs = Math.round((Number(this._data.config.valve_run_s) || 0) + 10);
+          this._msg = `Kalibracja ruszyła: siłownik zamyka zawór do oporu przez ok. ${secs} s, potem moduł wie, że zawór jest zamknięty (0 %). `
+            + "Jeśli zawór był już zamknięty, siłownik stoi na krańcówce i ruchu nie widać — to normalne.";
+        }
       } else if (act === "view") {
         const b = this.shadowRoot.querySelector(`#views button[data-view="${ds.view}"]`);
         if (b) b.click();

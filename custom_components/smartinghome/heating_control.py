@@ -343,6 +343,13 @@ class ValveController:
         """The actuator didn't take the command — don't hammer it every tick."""
         self.retry_at = now + (RETRY_SAFETY_S if safety else RETRY_S)
 
+    def homing_left_s(self, now: float) -> float:
+        """Seconds left of a calibration (homing) run in progress, 0 when none runs."""
+        last = self.moves[-1] if self.moves else None
+        if last is None or last.get("kind") != "home" or now >= self.busy_until:
+            return 0.0
+        return self.busy_until - now
+
     def home(self) -> ValveCommand:
         return ValveCommand("close", self.run_s + HOME_EXTRA_S,
                             "kalibracja położenia — dojazd do pełnego zamknięcia", "home")

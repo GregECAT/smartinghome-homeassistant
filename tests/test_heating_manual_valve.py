@@ -71,3 +71,15 @@ def test_a_full_close_counts_as_done_despite_float_rounding():
     ctrl.valve.apply(cmd, 1000.0)
     assert ctrl.valve.at_end("close")
     assert ctrl.valve.force("close", "park", 2000.0) is None
+
+
+def test_homing_left_counts_only_a_calibration_run():
+    v = hc.ValveController(run_s=127.0)
+    assert v.homing_left_s(1000.0) == 0.0
+    cmd = v.home()
+    v.apply(cmd, 1000.0)
+    assert v.homing_left_s(1000.0) == cmd.seconds == 137.0
+    assert v.homing_left_s(1100.0) == 37.0
+    assert v.homing_left_s(1137.0) == 0.0               # done
+    v.apply(hc.ValveCommand("open", 10.0, "test", "auto"), 2000.0)
+    assert v.homing_left_s(2005.0) == 0.0               # an ordinary move is no calibration

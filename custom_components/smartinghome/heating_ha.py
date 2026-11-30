@@ -447,6 +447,7 @@ class HeatingManager:
                 "buffer_first": out.buffer_first,
                 "valve": {"configured": self._valve_configured(), "position": round(valve.position),
                           "known": valve.known, "saturated": valve.saturated, "busy": now < valve.busy_until,
+                          "busy_s": round(max(valve.busy_until - now, 0.0)), "homing_s": round(valve.homing_left_s(now)),
                           "run_last_h_s": round(valve.run_last_hour(now))},
                 "pump": {"configured": bool(cfg["entities"]["pump_switch"]), "on": pump_on,
                          "forced": out.pump_forced,
@@ -830,6 +831,10 @@ class HeatingManager:
             elif action == "valve_home":
                 if mode == "off" or not self._valve_configured():
                     raise ValueError("Kalibracja wymaga skonfigurowanego siłownika i trybu innego niż „Wyłączone”")
+                left = self.ctrl.valve.homing_left_s(now)
+                if left > 0:
+                    # a second press restarted the run from the beginning (bobrek 30.11.2026: three presses in 15 s)
+                    raise ValueError(f"Kalibracja już trwa — zawór dojeżdża do pełnego zamknięcia, jeszcze ok. {left:.0f} s")
                 if not await self._exec_valve(self.ctrl.valve.home(), now):
                     raise ValueError("Siłownik nie przyjął polecenia")
             elif action in ("pump_on", "pump_off"):
