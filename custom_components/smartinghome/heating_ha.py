@@ -149,6 +149,7 @@ class HeatingManager:
         self._unsub = None
         self._stop_unsub = None          # HA-timed stop of a non-Shelly actuator
         self._chain_unsub = None         # next device-timed chunk of a long Shelly move
+        self._valve_sample_unsub = None  # the actuator's power read a few seconds into a move
         self._final_unsub = None
         self._maxtime: dict[str, tuple[float, float | None]] = {}
         self._lock = asyncio.Lock()
@@ -193,6 +194,9 @@ class HeatingManager:
         if self._final_unsub:
             self._final_unsub()
             self._final_unsub = None
+        if self._valve_sample_unsub:
+            self._valve_sample_unsub()
+            self._valve_sample_unsub = None
         if self._chain_unsub or self._stop_unsub:
             # a move is still running: stop it now (the next start re-homes the valve)
             self.ctrl.valve.known = False
@@ -327,6 +331,15 @@ class HeatingManager:
             for note in self.model.notes:       # weighed wood attached to a fire / dropped
                 self._log(note, now)
             self.model.notes.clear()
+            watch = self.ctrl.valve_watch
+            if cfg["entities"].get("valve_power"):
+                watch.sample(now, hm._f(raw.get("valve_power")))
+                watch.tick(now)
+                for note in watch.notes:        # the calibration's verdict: did the actuator draw current
+                    self._log(note, now)
+            else:
+                watch.reset()                   # no reading assigned: no verdict, no alarm
+            watch.notes.clear()
             advisor_on = self.has(FEATURE_HEATING_ADVISOR)
             entity = self._read_weather_now()
             t_out = self.model.t("outdoor")
@@ -357,7 +370,7 @@ class HeatingManager:
             ))
             for line in out.log:
                 self._log(line, now)
-            self.model.external = out.alarms
+            self.model.external = out.alarms + watch.alarms(now)
             self.model.room_target = out.room_target
             self.model.dump_active = bool(out.dump or out.dhw.force)
             raised, cleared = self.model.evaluate_alarms(now)
@@ -448,7 +461,10 @@ class HeatingManager:
                 "valve": {"configured": self._valve_configured(), "position": round(valve.position),
                           "known": valve.known, "saturated": valve.saturated, "busy": now < valve.busy_until,
                           "busy_s": round(max(valve.busy_until - now, 0.0)), "homing_s": round(valve.homing_left_s(now)),
-                          "run_last_h_s": round(valve.run_last_hour(now))},
+                          "run_last_h_s": round(valve.run_last_hour(now)),
+                          # the actuator's power (role valve_power): None without a reading
+                          "power_w": self._valve_power_w(),
+                          "no_power": bool(self.ctrl.valve_watch.alarms(now))},
                 "pump": {"configured": bool(cfg["entities"]["pump_switch"]), "on": pump_on,
                          "forced": out.pump_forced,
                          "forced_active": bool(out.pump_forced) and cfg["mode"] != "off" and not cfg["lockout"]["pump"]
@@ -592,6 +608,7 @@ class HeatingManager:
         verb = "otwieranie" if cmd.direction == "open" else "zamykanie"
         if ok:
             self.ctrl.valve.apply(cmd, now)
+            self._watch_valve_move(cmd, now)
             if cmd.kind != "auto":
                 self._log(f"Zawór: {verb} {cmd.seconds:.0f} s — {cmd.reason}", now)
             self._save_soon()
@@ -599,6 +616,31 @@ class HeatingManager:
             self.ctrl.valve.failed(now, safety=cmd.kind == "safety")
             self._log(f"⚠️ Zawór nie przyjął polecenia ({verb} {cmd.seconds:.0f} s)", now)
         return ok
+
+    def _valve_power_w(self) -> float | None:
+        entity = self.cfg["entities"].get("valve_power")
+        st = self.hass.states.get(entity) if entity else None
+        return hm._f(st.state) if st is not None else None
+
+    def _watch_valve_move(self, cmd: hc.ValveCommand, now: float) -> None:
+        """With the actuator's power assigned: watch the move, and read the power a few seconds into it (the 10 s
+        tick may miss a short move, and the end switch may already have cut the motor by the next tick)."""
+        from homeassistant.helpers.event import async_call_later
+
+        if not self.cfg["entities"].get("valve_power"):
+            return
+        self.ctrl.valve_watch.start(now, cmd)
+        if self._valve_sample_unsub:
+            self._valve_sample_unsub()
+            self._valve_sample_unsub = None
+        if cmd.seconds < hc.VALVE_VERDICT_MIN_S:
+            return
+
+        async def _sample(_now: Any) -> None:
+            self._valve_sample_unsub = None
+            self.ctrl.valve_watch.sample(time.time(), self._valve_power_w())
+
+        self._valve_sample_unsub = async_call_later(self.hass, hc.VALVE_SAMPLE_AFTER_S, _sample)
 
     async def _cover_services(self, cmd: hc.ValveCommand) -> bool:
         cover = self.cfg["valve_cover"]
@@ -627,6 +669,7 @@ class HeatingManager:
         cfg = self.cfg
         self._cancel_motion()
         self.ctrl.valve.busy_until = 0.0
+        self.ctrl.valve_watch.stop(time.time())
         if cfg["valve_type"] == "cover" and cfg["valve_cover"]:
             if await hs.cover_stop(self.hass, cfg["valve_cover"]):
                 return True

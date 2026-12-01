@@ -403,6 +403,105 @@ class ValveController:
         return ValveCommand(direction, round(min(step_s, self.run_s + OVERRUN_S), 1), reason, "safety")
 
 
+VALVE_ALIVE_W = 1.0          # an ESBE ARA661 draws ~2.8 W while it runs; its end switches cut it to 0
+VALVE_SAMPLE_AFTER_S = 4.0   # the manager reads the actuator's power this far into each move (the relay, the report)
+VALVE_WINDOW_LAG_S = 2.0     # readings count from this far into a move …
+VALVE_WINDOW_TAIL_S = 1.0    # … until this long before its end (then the motor stands anyway)
+VALVE_VERDICT_MIN_S = 6.0    # a move this long without current counts as one (shorter: no reading inside it)
+
+
+@dataclass
+class ValveCurrentWatch:
+    """Does the valve's actuator draw current while the module drives it? (a power reading of its Shelly)
+
+    A move towards an end the actuator already stands on draws nothing — its end switch cuts the motor; the
+    other direction must draw. So no current in BOTH directions since the last move that drew it means that no
+    power reaches the actuator (bobrek 25.11–1.12.2026: the Shelly switched every move, calibration too, at 0 W;
+    the valve stood still). One move: the highest reading inside it; a move without a reading gives no verdict."""
+    move: dict[str, Any] | None = None        # the move being watched: ts, end, dir, s, kind, max_w, n
+    dead: dict[str, dict[str, float]] = field(default_factory=dict)   # direction → the last move without current
+    last_alive_ts: float | None = None
+    last_alive_w: float | None = None
+    notes: list[str] = field(default_factory=list)   # log lines for the manager (the calibration's verdict)
+
+    def start(self, now: float, cmd: ValveCommand) -> None:
+        """A move was booked (it replaces whatever still runs)."""
+        if self.move is not None:
+            self._finish(min(now, self.move["end"]))
+        self.move = {"ts": now, "end": now + cmd.seconds, "dir": cmd.direction, "s": cmd.seconds,
+                     "kind": cmd.kind, "max_w": None, "n": 0}
+
+    def sample(self, now: float, watts: float | None) -> None:
+        m = self.move
+        if m is None or watts is None:
+            return
+        if m["ts"] + VALVE_WINDOW_LAG_S <= now <= m["end"] - VALVE_WINDOW_TAIL_S:
+            m["max_w"] = watts if m["max_w"] is None else max(m["max_w"], watts)
+            m["n"] += 1
+
+    def tick(self, now: float) -> None:
+        if self.move is not None and now >= self.move["end"]:
+            self._finish(self.move["end"])
+
+    def stop(self, now: float) -> None:
+        """The move was stopped early (■ Stop): judge it by the time it really ran."""
+        if self.move is not None:
+            self._finish(min(now, self.move["end"]))
+
+    def _finish(self, end: float) -> None:
+        m, self.move = self.move, None
+        if m is None:
+            return
+        dur = max(end - m["ts"], 0.0)
+        home = m["kind"] == "home"
+        if m["max_w"] is not None and m["max_w"] >= VALVE_ALIVE_W:
+            self.dead.clear()
+            self.last_alive_ts, self.last_alive_w = m["ts"], m["max_w"]
+            if home:
+                self.notes.append(f"Kalibracja: siłownik pobierał do {m['max_w']:.1f} W — zawór dojechał "
+                                  "do pełnego zamknięcia")
+        elif m["n"] > 0 and dur >= VALVE_VERDICT_MIN_S:
+            self.dead[m["dir"]] = {"ts": m["ts"], "s": round(dur, 1), "max_w": m["max_w"] or 0.0}
+            if home:
+                self.notes.append(f"⚠️ Kalibracja: siłownik nie pobierał prądu ({m['max_w'] or 0.0:.1f} W) — "
+                                  "zawór był już zamknięty albo do siłownika nie dochodzi zasilanie")
+
+    def alarms(self, now: float) -> list[AlarmSpec]:
+        o, c = self.dead.get("open"), self.dead.get("close")
+        if not (o and c):
+            return []
+        mx = max(o["max_w"], c["max_w"])
+        return [AlarmSpec(
+            "heating_valve_no_power", "warning", "Siłownik zaworu nie pobiera prądu",
+            f"Zawór dostał polecenie otwierania ({o['s']:.0f} s) i zamykania ({c['s']:.0f} s), a Shelly siłownika "
+            f"nie zmierzył poboru prądu (najwyżej {mx:.1f} W). Zawór stoi w miejscu: zasilanie CO nie idzie za "
+            "krzywą, a przy zrzucie ciepła zawór się nie otworzy.",
+            "Sprawdź przewody od Shelly do siłownika (N, otwieranie, zamykanie) i złączkę przy siłowniku. Przed "
+            "pracą przy przewodach zablokuj siłownik w panelu albo wyłącz zasilanie Shelly — moduł może w każdej "
+            "chwili włączyć jego wyjście.")]
+
+    def reset(self) -> None:
+        self.move, self.dead = None, {}
+
+    def dump(self) -> dict[str, Any]:
+        return {"dead": self.dead, "last_alive_ts": self.last_alive_ts, "last_alive_w": self.last_alive_w}
+
+    def restore(self, data: dict[str, Any] | None) -> None:
+        if not isinstance(data, dict):
+            return
+        dead = data.get("dead")
+        if isinstance(dead, dict):
+            for d, v in dead.items():
+                if d in ("open", "close") and isinstance(v, dict):
+                    try:
+                        self.dead[d] = {"ts": float(v["ts"]), "s": float(v["s"]), "max_w": float(v.get("max_w") or 0.0)}
+                    except (KeyError, TypeError, ValueError):
+                        continue
+        for key in ("last_alive_ts", "last_alive_w"):
+            if isinstance(data.get(key), (int, float)):
+                setattr(self, key, float(data[key]))
+
+
 # ── pump ─────────────────────────────────────────────────────────────────────
 
 @dataclass
@@ -516,6 +615,7 @@ class HeatingController:
     def __init__(self, cfg: dict[str, Any]) -> None:
         self.cfg = cfg
         self.valve = ValveController(run_s=cfg["valve_run_s"])
+        self.valve_watch = ValveCurrentWatch()
         self.pump = PumpController()
         self.dhw_pump = PumpController()
         self.dhw_charging = False
@@ -552,7 +652,8 @@ class HeatingController:
         return log
 
     def dump_state(self) -> dict[str, Any]:
-        return {"valve": self.valve.dump(), "pump": self.pump.dump(), "dhw_pump": self.dhw_pump.dump(),
+        return {"valve": self.valve.dump(), "valve_watch": self.valve_watch.dump(),
+                "pump": self.pump.dump(), "dhw_pump": self.dhw_pump.dump(),
                 "room_i": round(self.room_i, 3),
                 "out_damped": self.out_damped.value, "out_damped_ts": self.out_damped.ts, "mode": self.mode,
                 "run_s": self.valve.run_s, "invert": self._invert, "bf_released_for": self._bf_released_for}
@@ -561,6 +662,7 @@ class HeatingController:
         if not isinstance(data, dict):
             return
         self.valve.restore(data.get("valve"))
+        self.valve_watch.restore(data.get("valve_watch"))
         self.pump.restore(data.get("pump"))
         self.dhw_pump.restore(data.get("dhw_pump"))
         # the actuator the position was estimated with — a restart must not look like a new actuator

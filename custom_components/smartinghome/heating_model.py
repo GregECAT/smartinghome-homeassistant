@@ -90,6 +90,8 @@ ROLES: dict[str, tuple[str, str]] = {
     "pump_power": ("Pompa CO — moc", "power"),
     "dhw_pump_switch": ("Pompa CWU — przekaźnik", "switch"),
     "dhw_pump_power": ("Pompa CWU — moc", "power"),
+    # the mixing valve's actuator (its Shelly 2PM's power): no current in either direction = no power reaches it
+    "valve_power": ("Siłownik zaworu — moc", "power"),
     # e.g. a unit heater in the garage hung on the CH circuit behind the pump: its fan runs with the pump
     "fan_switch": ("Nagrzewnica — wentylator (pracuje razem z pompą CO)", "switch"),
     "fan_power": ("Nagrzewnica — moc wentylatora", "power"),

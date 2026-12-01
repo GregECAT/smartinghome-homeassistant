@@ -59,6 +59,7 @@ const ROLE_HINTS = {
   floor0_humidity: "opcjonalnie", floor1_humidity: "opcjonalnie", floor2_humidity: "opcjonalnie",
   dhw_pump_switch: "opcjonalnie — przekaźnik pompy ładującej CWU (np. Shelly 1PM Mini)",
   dhw_pump_power: "opcjonalnie — moc pompy CWU (wykrywa awarię pompy)",
+  valve_power: "opcjonalnie — moc z Shelly 2PM siłownika zaworu: widać, czy siłownik pracuje, i alarm, gdy ruchy idą bez prądu",
   fan_switch: "opcjonalnie — gniazdko wentylatora nagrzewnicy na obiegu CO za pompą (np. garaż): rusza 2 min po starcie pompy CO, gaśnie 2 min po jej zatrzymaniu",
   fan_room_temp: "opcjonalnie — temperatura pomieszczenia z nagrzewnicą, np. garażu; wystarczy dowolny czujnik °C, także temperatura baterii PV, jeśli stoi w garażu (tylko na schemacie)",
   fan_power: "opcjonalnie — moc wentylatora z gniazdka",
@@ -1339,7 +1340,7 @@ class SmartingHomeHeatingPanel extends HTMLElement {
           <button class="btn sm" data-act="cmd" data-cmd="valve_open" data-seconds="5">Cieplej 5 s ▶</button>
           <button class="btn sm" data-act="cmd" data-cmd="valve_stop">■ Stop</button>` : ""}
         ${v.configured ? (v.homing_s > 0
-          ? `<button class="btn sm" disabled title="Zawór dojeżdża do pełnego zamknięcia">Kalibracja trwa… ${mmss(v.homing_s)}</button>`
+          ? `<button class="btn sm" disabled title="Zawór dojeżdża do pełnego zamknięcia">Kalibracja trwa… ${mmss(v.homing_s)}${v.power_w != null ? ` · ⚡ ${num(v.power_w, 1)} W` : ""}</button>`
           : `<button class="btn sm" data-act="cmd" data-cmd="valve_home" title="Dojazd do pełnego zamknięcia (ok. ${num((Number(c.valve_run_s) || 0) + 10, 0)} s)">Kalibruj zawór</button>`) : ""}
       </div>${v.configured && manual ? this._valveToHtml(v) : ""}<div class="btns">
         ${pump.configured && manual ? `<button class="btn sm" data-act="cmd" data-cmd="pump_on">Pompa CO ON</button><button class="btn sm" data-act="cmd" data-cmd="pump_off">Pompa CO OFF</button>` : ""}

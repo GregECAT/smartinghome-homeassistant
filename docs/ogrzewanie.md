@@ -120,6 +120,11 @@ tymczasowy.
    (jeśli nie — zaznacz „Odwróć kierunek”). Potem **Kalibruj zawór** (dojazd do pełnego zamknięcia, czas
    przebiegu + 10 s). W trakcie przycisk pokazuje „Kalibracja trwa…” z odliczaniem, a ponowne kliknięcie nie
    zaczyna jej od nowa. Jeśli zawór był już zamknięty, siłownik stoi na krańcówce i ruchu nie widać.
+   Przypisz w „Czujnikach” **Siłownik zaworu — moc** (moc z Shelly 2PM siłownika): w trakcie kalibracji
+   przycisk pokazuje pobór (ESBE ARA661: ok. 3 W), a po niej dziennik zapisuje, czy siłownik pobierał prąd.
+   Gdy ruchy w obie strony idą bez prądu, przychodzi alarm „Siłownik zaworu nie pobiera prądu”: Shelly
+   przełącza wyjście, a do siłownika nie dochodzi zasilanie (przewód N, otwieranie, zamykanie, złączka albo
+   sam siłownik). Sam ruch bez prądu w jedną stronę alarmu nie daje: siłownik stoi wtedy na krańcówce.
    Sprawdź też, czy przy 100 % (Ręczne → suwak „Otwarcie zaworu”) skala na zaworze pokazuje pełne otwarcie
    od strony bufora. Jeśli przy 100 % zasilanie jest dużo chłodniejsze niż góra bufora, siłownik jest
    zamontowany z przesunięciem albo przepływ z bufora jest dławiony (zawór kulowy, filtr).
@@ -433,6 +438,7 @@ przełącznik AUTO–0–RĘKA w skrzynce działa niezależnie od panelu.
 | Ciepło płynie do CWU grawitacyjnie (pompa CWU stoi ≥ 60 min, a rura wężownicy przy zasobniku zostaje ciepła — szczegóły wyżej) | ostrzeżenie (po 20 min) |
 | Zanik prądu w trakcie palenia (falownik widzi 0 V w sieci) | krytyczny |
 | Pompa CO / pompa CWU nie pobiera prądu (przekaźnik włączony, moc < 3 W przez 2 min) | ostrzeżenie |
+| Siłownik zaworu nie pobiera prądu (z czujnikiem „Siłownik zaworu — moc”: ruch otwierania i ruch zamykania, każdy ≥ 6 s, oba < 1 W, bez ruchu z prądem pomiędzy; znika po pierwszym ruchu z prądem) | ostrzeżenie |
 | Zasilanie CO za gorące (ogranicznik) | ostrzeżenie |
 | Wyłącznik awaryjny blokuje zabezpieczenie (zabezpieczenie chce włączyć zablokowany element) | ostrzeżenie; krytyczny, gdy kocioł gorący |
 | Czas rozpalić (w domu 1,5 K poniżej obowiązującej zadanej, bufor < 15 %), wilgotność | informacja |
