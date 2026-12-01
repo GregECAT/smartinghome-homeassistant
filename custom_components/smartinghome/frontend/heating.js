@@ -20,6 +20,7 @@ const CHART_SERIES = [
   ["dhw", "CWU", "#a78bfa"],
   ["dhw_coil_supply", "Wężownica CWU (zasilanie)", "#14b8a6"],
   ["heating_supply", "Zasilanie CO", "#2ecc71"],
+  ["heating_return", "Powrót CO", "#3b82f6"],
   ["room", "Dom", "#e0e6ed"],
 ];
 const LEVEL_CLASS = { critical: "err", warning: "warn", info: "" };
@@ -47,7 +48,7 @@ const ROLE_HINTS = {
   dhw: "tuleja ~2/3 wysokości zasobnika",
   dhw_coil_supply: "opcjonalnie — na rurze zasilania wężownicy tuż przy zasobniku, pod otuliną: ciepła przy stojącej pompie = krążenie grawitacyjne",
   heating_supply: "≥ 0,5 m za zaworem mieszającym i pompą",
-  heating_return: "opcjonalnie — ΔT grzejników",
+  heating_return: "opcjonalnie — na rurze powrotu z domu, przed zaworem mieszającym i buforem: powrót i ΔT grzejników na schemacie, pewniejsze wykrycie zaworu, który nie zamyka",
   room: "np. Shelly H&T w miejscu odniesienia — według niego moduł grzeje dom",
   room_humidity: "opcjonalnie",
   outdoor: "opcjonalnie — czujnik lub pogoda",
@@ -961,6 +962,9 @@ class SmartingHomeHeatingPanel extends HTMLElement {
     s += pipe("M591 170H647", supC, coOn);
     s += pipe("M683 170H780", supC, coOn);
     s += pipe("M780 315H600V360H550a10 10 0 0 0 -20 0H495", retC, coOn);
+    // the mixing valve's bypass (port B): the house's return joins the buffer's hot water in the valve — closed,
+    // the valve sends the return alone back to the radiators; the rest of the return goes to the buffer's bottom
+    s += pipe("M600 315H575V186", retC, coOn);
     s += pipe(feed, feedC, dhwOn);
     s += pipe(coilBack, tempColor(dhwT), dhwOn);
 
@@ -1046,8 +1050,15 @@ class SmartingHomeHeatingPanel extends HTMLElement {
       <path d="M575 154V170" stroke="#94a3b8" stroke-width="2"/>
       <rect x="564" y="136" width="22" height="18" rx="3" fill="#1e293b" stroke="${valve.busy ? "#f7b731" : "#64748b"}" class="${valve.busy ? "hotpulse" : ""}"/>
       <text x="575" y="149" text-anchor="middle" class="t-s">M</text>
-      <text x="575" y="206" text-anchor="middle" class="t-s">${valve.configured ? `${valve.known ? "" : "~"}${pos}%` : "zawór"}</text>
-      ${valve.configured && lk.valve ? `<text x="575" y="221" text-anchor="middle" class="t-lock">🔒 blokada</text>` : ""}`;
+      <text x="593" y="150" class="t-s">${valve.configured ? `${valve.known ? "" : "~"}${pos}%` : "zawór"}</text>
+      ${valve.configured && lk.valve ? `<text x="593" y="131" class="t-lock">🔒 blokada</text>` : ""}
+      <circle cx="600" cy="315" r="4" fill="${retC}" stroke="#0f172a" stroke-width="1.5"/>`;
+    // the return from the house: its probe's reading on the line, ΔT of the radiators when both are known
+    s += ents.heating_return
+      ? `<text x="684" y="304" text-anchor="end" class="t-s">powrót</text>
+        <text x="728" y="304" text-anchor="middle" class="t-l" style="fill:${retC}">${lbl("heating_return")}</text>
+        ${sup != null && ret != null ? `<text x="728" y="281" text-anchor="middle" class="t-s">ΔT ${num(sup - ret)} K</text>` : ""}`
+      : `<text x="728" y="304" text-anchor="middle" class="t-s dim">powrót z domu</text>`;
 
     // CH pump and supply
     s += pumpSym(665, 170, coOn) + `<text x="665" y="208" text-anchor="middle" class="t-s">pompa CO${coOn ? pw((st.pump || {}).power_w) : ""}</text>
@@ -1149,8 +1160,8 @@ class SmartingHomeHeatingPanel extends HTMLElement {
     }
 
     // hot-water pump and tank
-    s += pumpSym(540, 260, dhwOn) + `<text x="562" y="256" class="t-s">pompa CWU</text>
-      <text x="562" y="271" class="${dp.configured && (lk.dhw_pump || (ctl.force_on || {}).dhw_pump) ? "t-lock" : `t-s ${dp.configured ? "" : "dim"}`}">${dp.configured ? (lk.dhw_pump ? "🔒 zablokowana" : (ctl.force_on || {}).dhw_pump ? `✋ RĘKA${dhwOn ? pw((st.dhw_pump || {}).power_w) : ""}` : dhwOn ? `ładuje${pw((st.dhw_pump || {}).power_w)}` : "stoi") : "nieprzypisana"}</text>
+    s += pumpSym(540, 260, dhwOn) + `<text x="588" y="256" class="t-s">pompa CWU</text>
+      <text x="588" y="271" class="${dp.configured && (lk.dhw_pump || (ctl.force_on || {}).dhw_pump) ? "t-lock" : `t-s ${dp.configured ? "" : "dim"}`}">${dp.configured ? (lk.dhw_pump ? "🔒 zablokowana" : (ctl.force_on || {}).dhw_pump ? `✋ RĘKA${dhwOn ? pw((st.dhw_pump || {}).power_w) : ""}` : dhwOn ? `ładuje${pw((st.dhw_pump || {}).power_w)}` : "stoi") : "nieprzypisana"}</text>
       <text x="700" y="345" text-anchor="middle" class="t-h2">CWU ${num(c.dhw_l, 0)} L</text>
       <rect x="640" y="355" width="120" height="150" rx="26" fill="${tempColor(dhwT)}" opacity=".85" stroke="#64748b" stroke-width="2"/>
       <rect x="640" y="355" width="120" height="150" rx="26" fill="url(#hgShine)"/>`;
@@ -1254,6 +1265,7 @@ class SmartingHomeHeatingPanel extends HTMLElement {
       `<button data-act="mode" data-mode="${k}" class="${c.mode === k ? "on" : ""}" ${admin ? "" : "disabled"} title="${esc(label)}">${esc({ off: "Wyłączone", manual: "Ręczne", auto: "Auto", summer: "Lato" }[k] || label)}</button>`).join("");
     const v = ctl.valve || {}, pump = ctl.pump || {}, dpump = ctl.dhw_pump || {};
     const supply = ((st.probes || {}).heating_supply || {}).value;
+    const ret = ((st.probes || {}).heating_return || {}).value;
     let html = `<h3>Sterowanie <small>${esc(ctl.mode_label || "")}</small></h3>
       <div class="seg modes">${modeBtns}</div>`;
     if (ctl.dump) html += `<div class="banner err" style="margin-top:12px">⚠️ <b>Zrzut ciepła do domu</b> — kocioł przegrzany: zawór otwarty, pompa CO włączona.</div>`;
@@ -1269,7 +1281,7 @@ class SmartingHomeHeatingPanel extends HTMLElement {
       <div><div class="lbl">Zasilanie zadane</div><div class="v">${num(ctl.supply_target)}<small>°C</small></div>
         <div class="s">krzywa ${num(ctl.curve_c)} °C${corr}${ctl.note ? `<br>${esc(ctl.note)}` : ""}</div></div>
       <div><div class="lbl">Zasilanie</div><div class="v">${num(supply)}<small>°C</small></div>
-        <div class="s">${ctl.heating_needed ? "dom grzany" : c.mode === "auto" ? "bez zapotrzebowania" : ""}</div></div>
+        <div class="s">${ret != null ? `powrót ${num(ret)} °C${supply != null ? ` · ΔT ${num(supply - ret)} K` : ""}<br>` : ""}${ctl.heating_needed ? "dom grzany" : c.mode === "auto" ? "bez zapotrzebowania" : ""}</div></div>
       <div><div class="lbl">Na zewnątrz</div><div class="v">${num(ctl.t_out_sensor != null ? ctl.t_out_sensor : ctl.t_out)}<small>°C</small></div>
         <div class="s">${ctl.t_out_source ? `z: ${esc(ctl.t_out_source)}` : "brak danych"}${ctl.t_out_sensor != null && ctl.t_out_weather != null ? ` · prognoza ${num(ctl.t_out_weather)} °C` : ""}${ctl.t_out_damped != null ? ` · średnio ${num(ctl.t_out_damped)} °C` : ""}</div></div>
       <div><div class="lbl">Zadana w domu</div><div class="v">${num(ctl.room_target)}<small>°C</small></div>

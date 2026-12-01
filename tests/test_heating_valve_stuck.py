@@ -132,6 +132,32 @@ def test_hysteresis_then_clears():
     assert ID not in ids(out)
 
 
+def test_with_a_return_probe_the_supply_above_the_return_is_the_sign():
+    """Closed, the valve sends the radiators' own return back to them: supply = return. 10 K more = buffer water."""
+    target = _target()
+    out = run(_ctrl(), 21 * 60, supply=target + 2.0, t_return=target - 8.0)
+    alarms = [a for a in out.alarms if a.id == ID]
+    assert alarms
+    assert f"{target - 8.0:.1f}" in alarms[0].message and "powrot" in alarms[0].message.replace("ó", "o")
+
+
+def test_with_a_return_probe_a_warm_but_closed_circuit_is_no_alarm():
+    """Supply far above its target, but equal to the return: nothing comes in from the buffer — closed indeed."""
+    target = _target()
+    out = run(_ctrl(), 30 * 60, supply=target + 14.0, t_return=target + 13.0)
+    assert ID not in ids(out)
+
+
+def test_with_a_return_probe_the_hysteresis_is_3_k():
+    target = _target()
+    ctrl = _ctrl()
+    run(ctrl, 21 * 60, supply=target + 2.0, t_return=target - 8.0)
+    out = run(ctrl, 60, supply=target + 2.0, t_return=target - 2.0, start=1000.0 + 21 * 60 + 10)
+    assert ID in ids(out)                       # 4 K over the return: still on
+    out = run(ctrl, 60, supply=target + 2.0, t_return=target, start=1000.0 + 22 * 60 + 20)
+    assert ID not in ids(out)                   # 2 K: off
+
+
 def test_a_gap_in_the_ticks_starts_the_clock_again():
     target = _target()
     ctrl = _ctrl()

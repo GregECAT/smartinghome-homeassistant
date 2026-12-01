@@ -62,7 +62,8 @@ DUMP_REDRIVE_S = 300.0      # heat dump: drive fully open again every 5 min (the
 # "closed" by the estimate, the CH pump on, and the supply this far over its target for this long: buffer water
 # still passes the valve (no power at the actuator, moved by hand, the estimate wrong) — bobrek 1.12.2026
 STUCK_OPEN_K = 10.0
-STUCK_OPEN_HYST_K = 3.0       # once on, it stays until the supply is within 7 K of the target
+STUCK_OPEN_RET_K = 6.0        # with a return probe: closed, the valve sends the return back (supply = return)
+STUCK_OPEN_HYST_K = 3.0       # once on, it stays until the supply is within 7 K of the target (3 K of the return)
 STUCK_OPEN_HOLD_S = 1200.0
 STUCK_OPEN_COOL_K = 2.0       # the supply this much below its value when the clock started: still cooling, start again
 STUCK_OPEN_GAP_S = 120.0      # no evaluation this long (another mode, HA stopped): the clock starts again
@@ -563,6 +564,7 @@ class ControlInput:
     now: float
     local_hour: float
     t_supply: float | None = None
+    t_return: float | None = None    # the radiators' return (optional probe)
     t_top: float | None = None
     t_bottom: float | None = None    # buffer bottom — stands in where the top has no probe (never warmer than it)
     t_boiler: float | None = None
@@ -968,16 +970,22 @@ class HeatingController:
         """Auto mode: the valve closed by the estimate, the CH pump running, and the supply STUCK_OPEN_K over its
         target for STUCK_OPEN_HOLD_S — closed, the valve lets no buffer water through and the supply would cool
         to the radiators' return; it doesn't, so the valve stands open (or the estimate is wrong). A supply still
-        falling is the pipes' content after a lower target: the clock starts again."""
+        falling is the pipes' content after a lower target: the clock starts again. With a return probe the sign
+        is exact and the target is not needed: closed, the valve sends the return back, so supply = return —
+        STUCK_OPEN_RET_K over the return is buffer water coming in (and a warm circuit equal to its return is
+        closed indeed, however far over its target)."""
         if self._stuck_seen is not None and now - self._stuck_seen > STUCK_OPEN_GAP_S:
             self._stuck, self.stuck_open = None, False
         self._stuck_seen = now
-        v, t, target = self.valve, inp.t_supply, out.supply_target
-        k = STUCK_OPEN_K - (STUCK_OPEN_HYST_K if self.stuck_open else 0.0)
+        v, t, target, ret = self.valve, inp.t_supply, out.supply_target, inp.t_return
+        hyst = STUCK_OPEN_HYST_K if self.stuck_open else 0.0
+        if ret is not None:
+            hot = t is not None and t >= ret + STUCK_OPEN_RET_K - hyst
+        else:
+            hot = t is not None and target is not None and t >= target + STUCK_OPEN_K - hyst
         holds = (inp.valve_configured and v.known and v.position <= 1.0 and now >= v.busy_until
                  and inp.pump_on is True and not (self.dumping or hand_pump or self._close_after_hand)
-                 and not (self.cfg.get("lockout") or {}).get("valve")
-                 and t is not None and target is not None and t >= target + k)
+                 and not (self.cfg.get("lockout") or {}).get("valve") and hot)
         if not holds:
             self._stuck, self.stuck_open = None, False
             return
@@ -985,12 +993,17 @@ class HeatingController:
             self._stuck = (now, t)
         self.stuck_open = self.stuck_open or now - self._stuck[0] >= STUCK_OPEN_HOLD_S
         if self.stuck_open:
+            mins = f"od ponad {STUCK_OPEN_HOLD_S / 60:.0f} min"
+            if ret is not None:
+                seen = (f"zasilanie ma {t:.1f} °C, a powrót z domu {ret:.1f} °C (o {t - ret:.0f} K więcej, {mins}). "
+                        "Zamknięty zawór kieruje na zasilanie sam powrót, więc obie temperatury powinny być równe")
+            else:
+                seen = (f"zasilanie ma {t:.1f} °C przy zadanych {target:.1f} °C (o {t - target:.0f} K za ciepło, "
+                        f"{mins}). Zamknięty zawór nie przepuszcza wody z bufora, więc zasilanie powinno spadać")
             out.alarms.append(AlarmSpec(
                 "heating_valve_stuck_open", "warning", "Zasilanie za gorące przy zamkniętym zaworze",
-                f"Według modułu zawór mieszający jest zamknięty, a przy pracującej pompie CO zasilanie ma {t:.1f} °C "
-                f"przy zadanych {target:.1f} °C (o {t - target:.0f} K za ciepło, od ponad "
-                f"{STUCK_OPEN_HOLD_S / 60:.0f} min). Zamknięty zawór nie przepuszcza wody z bufora, więc zasilanie "
-                "powinno spadać: zawór stoi otwarty albo moduł źle zna jego położenie.",
+                f"Według modułu zawór mieszający jest zamknięty, a przy pracującej pompie CO {seen}: zawór stoi "
+                "otwarty albo moduł źle zna jego położenie.",
                 "Sprawdź na skali zaworu, czy jest zamknięty od strony bufora. Puść kalibrację zaworu („Kalibruj "
                 "zawór”) i zobacz, czy siłownik pobiera prąd i czy zasilanie spada. Jeśli siłownik nie działa, "
                 "sprawdź jego zasilanie i pokrętło trybu ręcznego, a do naprawy przymknij zawór ręcznie."))

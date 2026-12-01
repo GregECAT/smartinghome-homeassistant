@@ -439,7 +439,7 @@ przełącznik AUTO–0–RĘKA w skrzynce działa niezależnie od panelu.
 | Zanik prądu w trakcie palenia (falownik widzi 0 V w sieci) | krytyczny |
 | Pompa CO / pompa CWU nie pobiera prądu (przekaźnik włączony, moc < 3 W przez 2 min) | ostrzeżenie |
 | Siłownik zaworu nie pobiera prądu (z czujnikiem „Siłownik zaworu — moc”: ruch otwierania i ruch zamykania, każdy ≥ 6 s, oba < 1 W, bez ruchu z prądem pomiędzy; znika po pierwszym ruchu z prądem) | ostrzeżenie |
-| Zasilanie za gorące przy zamkniętym zaworze (tryb Automatyczne: zawór według modułu zamknięty, pompa CO pracuje, zasilanie ≥ 10 K ponad zadane przez 20 min i nie spada; znika poniżej zadane + 7 K; nie przy zrzucie ciepła, pompie na RĘKA ani zablokowanym siłowniku) | ostrzeżenie |
+| Zasilanie za gorące przy zamkniętym zaworze (tryb Automatyczne: zawór według modułu zamknięty, pompa CO pracuje, zasilanie ≥ 10 K ponad zadane przez 20 min i nie spada — z czujnikiem powrotu: zasilanie ≥ powrót + 6 K; znika poniżej zadane + 7 K, z czujnikiem powrotu poniżej powrót + 3 K; nie przy zrzucie ciepła, pompie na RĘKA ani zablokowanym siłowniku) | ostrzeżenie |
 | Zasilanie CO za gorące (ogranicznik) | ostrzeżenie |
 | Wyłącznik awaryjny blokuje zabezpieczenie (zabezpieczenie chce włączyć zablokowany element) | ostrzeżenie; krytyczny, gdy kocioł gorący |
 | Czas rozpalić (w domu 1,5 K poniżej obowiązującej zadanej, bufor < 15 %), wilgotność | informacja |
@@ -564,6 +564,14 @@ tylko administrator.
 
 Bufor jest narysowany tak, jak zaleca się go podłączać: zasilanie wężownicy CWU wychodzi z samej góry (najgorętsza
 warstwa), zasilanie CO — trochę niżej, przez zawór mieszający i pompę CO; powrót z grzejników wchodzi na dół.
+Zawór mieszający ma trzy przyłącza: z boku gorącą wodę z bufora, od dołu obejście z powrotu z domu, z drugiego
+boku zasilanie do pompy CO. Zamknięty zawór kieruje na zasilanie sam powrót, otwarty — samą wodę z bufora,
+a pomiędzy miesza obie. Powrót z domu dzieli się więc w punkcie przy zaworze: część wraca przez obejście do
+zaworu, reszta na dół bufora. Na linii powrotu stoi „powrót z domu”, a z czujnikiem **Powrót z grzejników**
+jego temperatura i ΔT grzejników (zasilanie − powrót); ΔT jest też w karcie Sterowanie, a powrót na wykresie
+doby. Czujnik powrotu daje też pewniejsze wykrycie zaworu, który nie zamyka: przy zamkniętym zaworze zasilanie
+jest równe powrotowi, więc alarm „Zasilanie za gorące przy zamkniętym zaworze” liczy się wtedy od powrotu
+(zasilanie ≥ powrót + 6 K przez 20 min), a nie od temperatury zadanej.
 Nad kotłem stoi komin, z którego w trakcie palenia unosi się dym. Czujnik spalin, gdy jest przypisany, ma
 punkt na czopuchu i ramkę „spaliny” z temperaturą i strzałką trendu. Zasobnik CWU ma wężownicę w dolnej części,
 jak prawdziwy zasobnik, a temperaturę wody (z procentem naładowania i kWh) w górnej. Rura zasilania wężownicy,
