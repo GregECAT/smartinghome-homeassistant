@@ -439,6 +439,7 @@ przełącznik AUTO–0–RĘKA w skrzynce działa niezależnie od panelu.
 | Zanik prądu w trakcie palenia (falownik widzi 0 V w sieci) | krytyczny |
 | Pompa CO / pompa CWU nie pobiera prądu (przekaźnik włączony, moc < 3 W przez 2 min) | ostrzeżenie |
 | Siłownik zaworu nie pobiera prądu (z czujnikiem „Siłownik zaworu — moc”: ruch otwierania i ruch zamykania, każdy ≥ 6 s, oba < 1 W, bez ruchu z prądem pomiędzy; znika po pierwszym ruchu z prądem) | ostrzeżenie |
+| Zasilanie za gorące przy zamkniętym zaworze (tryb Automatyczne: zawór według modułu zamknięty, pompa CO pracuje, zasilanie ≥ 10 K ponad zadane przez 20 min i nie spada; znika poniżej zadane + 7 K; nie przy zrzucie ciepła, pompie na RĘKA ani zablokowanym siłowniku) | ostrzeżenie |
 | Zasilanie CO za gorące (ogranicznik) | ostrzeżenie |
 | Wyłącznik awaryjny blokuje zabezpieczenie (zabezpieczenie chce włączyć zablokowany element) | ostrzeżenie; krytyczny, gdy kocioł gorący |
 | Czas rozpalić (w domu 1,5 K poniżej obowiązującej zadanej, bufor < 15 %), wilgotność | informacja |

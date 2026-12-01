@@ -59,6 +59,13 @@ VALVE_EVERY_S = 20.0
 LOCK_REASON = "wyłącznik awaryjny w panelu"
 HAND_REASON = "przełącznik RĘKA w panelu"
 DUMP_REDRIVE_S = 300.0      # heat dump: drive fully open again every 5 min (the estimate may be wrong)
+# "closed" by the estimate, the CH pump on, and the supply this far over its target for this long: buffer water
+# still passes the valve (no power at the actuator, moved by hand, the estimate wrong) — bobrek 1.12.2026
+STUCK_OPEN_K = 10.0
+STUCK_OPEN_HYST_K = 3.0       # once on, it stays until the supply is within 7 K of the target
+STUCK_OPEN_HOLD_S = 1200.0
+STUCK_OPEN_COOL_K = 2.0       # the supply this much below its value when the clock started: still cooling, start again
+STUCK_OPEN_GAP_S = 120.0      # no evaluation this long (another mode, HA stopped): the clock starts again
 RETRY_S = 120.0             # an actuator that didn't take a command: next try after this
 RETRY_SAFETY_S = 30.0
 
@@ -629,6 +636,9 @@ class HeatingController:
         self.hot = False
         self.dumping = False
         self.limiting = False
+        self.stuck_open = False                  # alarm "heating_valve_stuck_open" active
+        self._stuck: tuple[float, float] | None = None    # (since, the supply then) while its conditions hold
+        self._stuck_seen: float | None = None
         self._dump_drive_ts: float | None = None
         self._hand_prev = False                  # the CH pump was on HAND at the last step
         self._close_after_hand = False           # back on AUTO from HAND: close the valve before regulating
@@ -950,8 +960,40 @@ class HeatingController:
                 out.valve = self.valve.force("close", "pompa CO stoi — zawór zamknięty (bez przepływu grawitacyjnego)", now)
                 if out.valve:
                     out.valve.kind = "park"        # logged once, an ordinary retry if the actuator doesn't follow
+        self._stuck_open(inp, out, now, hand_pump)
         self.last = out
         return out
+
+    def _stuck_open(self, inp: ControlInput, out: ControlOutput, now: float, hand_pump: bool) -> None:
+        """Auto mode: the valve closed by the estimate, the CH pump running, and the supply STUCK_OPEN_K over its
+        target for STUCK_OPEN_HOLD_S — closed, the valve lets no buffer water through and the supply would cool
+        to the radiators' return; it doesn't, so the valve stands open (or the estimate is wrong). A supply still
+        falling is the pipes' content after a lower target: the clock starts again."""
+        if self._stuck_seen is not None and now - self._stuck_seen > STUCK_OPEN_GAP_S:
+            self._stuck, self.stuck_open = None, False
+        self._stuck_seen = now
+        v, t, target = self.valve, inp.t_supply, out.supply_target
+        k = STUCK_OPEN_K - (STUCK_OPEN_HYST_K if self.stuck_open else 0.0)
+        holds = (inp.valve_configured and v.known and v.position <= 1.0 and now >= v.busy_until
+                 and inp.pump_on is True and not (self.dumping or hand_pump or self._close_after_hand)
+                 and not (self.cfg.get("lockout") or {}).get("valve")
+                 and t is not None and target is not None and t >= target + k)
+        if not holds:
+            self._stuck, self.stuck_open = None, False
+            return
+        if self._stuck is None or t < self._stuck[1] - STUCK_OPEN_COOL_K:
+            self._stuck = (now, t)
+        self.stuck_open = self.stuck_open or now - self._stuck[0] >= STUCK_OPEN_HOLD_S
+        if self.stuck_open:
+            out.alarms.append(AlarmSpec(
+                "heating_valve_stuck_open", "warning", "Zasilanie za gorące przy zamkniętym zaworze",
+                f"Według modułu zawór mieszający jest zamknięty, a przy pracującej pompie CO zasilanie ma {t:.1f} °C "
+                f"przy zadanych {target:.1f} °C (o {t - target:.0f} K za ciepło, od ponad "
+                f"{STUCK_OPEN_HOLD_S / 60:.0f} min). Zamknięty zawór nie przepuszcza wody z bufora, więc zasilanie "
+                "powinno spadać: zawór stoi otwarty albo moduł źle zna jego położenie.",
+                "Sprawdź na skali zaworu, czy jest zamknięty od strony bufora. Puść kalibrację zaworu („Kalibruj "
+                "zawór”) i zobacz, czy siłownik pobiera prąd i czy zasilanie spada. Jeśli siłownik nie działa, "
+                "sprawdź jego zasilanie i pokrętło trybu ręcznego, a do naprawy przymknij zawór ręcznie."))
 
     # ── hot-water charging pump ─────────────────────────────────────────────
     def _dhw_plan(self, inp: ControlInput) -> DhwPlan:
