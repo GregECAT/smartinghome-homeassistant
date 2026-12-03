@@ -791,8 +791,8 @@ class SmartingHomeHeatingPanel extends HTMLElement {
       if (!lk[el] || !conf[el]) continue;
       html += `<div class="alarm lock"><span class="txt">🔒 <b>${LOCK_NAMES[el]} ${LOCKED_WORD[el]}</b>
         <span>wyłącznikiem awaryjnym: automatyka i zabezpieczenia ${el === "valve" ? "nie poruszą siłownika" : "jej nie włączą"}.</span></span>
-        ${d.admin ? (el === "valve" ? `<button class="lockbtn" data-act="lockask" data-el="${el}" data-on="0">Odblokuj…</button>`
-          : `<button class="lockbtn" data-act="swask" data-el="${el}" data-pos="auto">AUTO…</button>`) : ""}</div>`;
+        ${el === "valve" ? `<button class="lockbtn" data-act="lockask" data-el="${el}" data-on="0">Odblokuj…</button>`
+          : `<button class="lockbtn" data-act="swask" data-el="${el}" data-pos="auto">AUTO…</button>`}</div>`;
     }
     const hand = ctl.force_on || {};
     for (const el of ["pump", "dhw_pump"]) {
@@ -1333,17 +1333,17 @@ class SmartingHomeHeatingPanel extends HTMLElement {
           const on = !!lkC[el];
           return `<div class="lockrow ${on ? "on" : ""}"><span class="nm">${on ? "🔒" : "🔓"} ${LOCK_NAMES[el]}</span>
             <span class="pill ${on ? "hot" : ""}">${on ? LOCKED_WORD[el] : "normalna praca"}</span>
-            ${admin ? `<button class="btn sm ${on ? "" : "danger"}" data-act="lockask" data-el="${el}" data-on="${on ? 0 : 1}">${on ? "Odblokuj…" : "Zablokuj…"}</button>` : ""}</div>`;
+            <button class="btn sm ${on ? "" : "danger"}" data-act="lockask" data-el="${el}" data-on="${on ? 0 : 1}">${on ? "Odblokuj…" : "Zablokuj…"}</button></div>`;
         }
         const pos = lkC[el] ? "off" : handC[el] ? "on" : "auto";
-        // every HA user: AUTO ↔ RĘKA; the 0 position (emergency lock) and leaving it — the administrator
-        const can = (p) => pos !== p && (admin || (pos !== "off" && p !== "off"));
+        // every HA user: all three positions, like the switch in the box (heating_ha._household_command)
+        const can = (p) => pos !== p;
         const segs = [["auto", "AUTO"], ["off", "0"], ["on", "RĘKA"]].map(([p, lbl]) =>
           `<button class="${pos === p ? `on pos-${p}` : ""}" ${can(p) ? `data-act="swask" data-el="${el}" data-pos="${p}"` : "disabled"}>${lbl}</button>`).join("");
         return `<div class="lockrow ${pos === "auto" ? "" : "on"}"><span class="nm">${pos === "off" ? "🔒" : pos === "on" ? "✋" : "⚙️"} ${LOCK_NAMES[el]}</span>
           <span class="seg sw3">${segs}</span></div>`;
       }).join("")}<div class="hint">AUTO: pompą steruje moduł. 0: wyłączona, nic jej nie włączy (także zabezpieczenia). RĘKA: pracuje na stałe, niezależnie od trybu.
-        Fizyczny przełącznik AUTO–0–RĘKA w skrzynce działa niezależnie od panelu.${admin ? "" : " AUTO i RĘKA może przełączać każdy domownik; pozycję 0 ustawia i zdejmuje administrator."}</div></div>`;
+        Fizyczny przełącznik AUTO–0–RĘKA w skrzynce działa niezależnie od panelu. Przełączać może każdy domownik.</div></div>`;
     }
     if (admin && c.mode !== "off" && (v.configured || pump.configured || dpump.configured)) {
       const manual = c.mode === "manual";
@@ -2012,8 +2012,9 @@ class SmartingHomeHeatingPanel extends HTMLElement {
     </div></div>`;
 
     html += `<div class="card" style="margin-top:14px"><h3>Kocioł i drewno</h3><div class="grid2">
-      ${field("warn_c", "Ostrzeżenie — kocioł gorący (°C)", "", c.warn_c, 'min="70" max="94"', `profil: ${num(prof.warn_c, 0)}`)}
-      ${field("alarm_c", "Alarm przegrzania (°C)", `zawór termiczny: ${num(prof.tzb_c, 0)} °C`, c.alarm_c, 'min="71" max="98"', `profil: ${num(prof.alarm_c, 0)}`)}
+      ${field("warn_c", "Ostrzeżenie — kocioł gorący (°C)", "", c.warn_c, 'min="70" max="96"', `profil: ${num(prof.warn_c, 0)}`)}
+      ${field("alarm_c", "Alarm — kocioł za gorący (°C)", "tylko powiadomienie; przy zrzucie według bufora moduł nic tu nie przełącza", c.alarm_c, 'min="71" max="98"', `profil: ${num(prof.alarm_c, 0)}`)}
+      ${field("tzb_c", "Zabezpieczenie kotła — zawór schładzający (°C)", "od tej temperatury kocioł sam schładza się wężownicą (bez prądu) — z instrukcji albo tabliczki zaworu", c.tzb_c, 'min="85" max="110"', `profil: ${num(prof.tzb_c, 0)}`)}
       ${field("dump_top_c", "Zrzut ciepła od góry bufora (°C)", c.dump_top_c != null
         ? `zrzut, gdy kocioł pali się, a góra bufora ma ${num(c.dump_top_c, 1)} °C (koniec 3 K niżej albo po wygaśnięciu); temperatura kotła zrzutu nie włącza — alarm przegrzania tylko powiadamia`
         : "puste: zrzut według kotła i bufora (kocioł od alarmu − 2 K albo od ostrzeżenia przy pełnym buforze)", c.dump_top_c, 'min="80" max="98" step="0.5"', "według kotła")}
@@ -2288,7 +2289,7 @@ class SmartingHomeHeatingPanel extends HTMLElement {
     if (!form || !this._draft) return;
     const c = this._draft;
     const nums = ["buffer_l", "buffer_max_c", "buffer_min_c", "buffer_full_c", "dhw_l", "dhw_cold_c", "dhw_target_c",
-      "room_target_c", "warn_c", "alarm_c", "dump_top_c", "efficiency", "laddomat_on_c", "wood_kwh_per_kg", "wood_moisture_pct", "valve_run_s", "curve_slope", "curve_shift",
+      "room_target_c", "warn_c", "alarm_c", "tzb_c", "dump_top_c", "efficiency", "laddomat_on_c", "wood_kwh_per_kg", "wood_moisture_pct", "valve_run_s", "curve_slope", "curve_shift",
       "supply_min_c", "supply_max_c", "heating_limit_c", "room_gain", "room_hyst_k", "room_night_c", "night_from", "night_to",
       "light_lead_h", "burn_hours", "boiler_kw", "wood_price", "dhw_on_diff_k", "dhw_off_diff_k", "dhw_hyst_k", "dhw_max_c",
       "dhw_win1_from", "dhw_win1_to", "dhw_win2_from", "dhw_win2_to", "fan_quiet_from", "fan_quiet_to", "flue_clean_c", "flue_rise_k", "flue_alarm_c", "buffer_first_c", "buffer_first_max_h"];
@@ -2386,12 +2387,12 @@ class SmartingHomeHeatingPanel extends HTMLElement {
     const d = this._data.config;
     const prof = (this._data.profile_defaults || {})[d.profile] || {};
     const emit = (this._data.emitter_defaults || {})[d.emitters] || {};
-    for (const [k, def] of [["warn_c", prof.warn_c], ["alarm_c", prof.alarm_c], ["efficiency", prof.efficiency], ["laddomat_on_c", prof.laddomat_on_c],
+    for (const [k, def] of [["warn_c", prof.warn_c], ["alarm_c", prof.alarm_c], ["tzb_c", prof.tzb_c], ["efficiency", prof.efficiency], ["laddomat_on_c", prof.laddomat_on_c],
       ["buffer_min_c", emit.buffer_min_c], ["curve_slope", emit.curve_slope], ["supply_max_c", emit.supply_max_c]]) {
       if (cfg[k] != null && def != null && Math.abs(cfg[k] - def) < 1e-6) cfg[k] = null;
     }
     if (cfg.safety_dump === emit.safety_dump) cfg.safety_dump = null;
-    for (const k of ["tzb_c", "min_return_c", "wood_kg_per_unit"]) delete cfg[k];
+    for (const k of ["min_return_c", "wood_kg_per_unit"]) delete cfg[k];
     // the price as bought is the source; zł/kg follows from it (an emptied price clears the cost)
     cfg.wood_price_kg = null;
     if (btn) { btn.disabled = true; btn.textContent = "Zapisywanie…"; }

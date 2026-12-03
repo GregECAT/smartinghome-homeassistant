@@ -91,7 +91,10 @@ Moduł działa też bez części sond. Nieprzypisaną sondę po prostu pomija, a
 | Zasilanie wężownicy CWU | wszystko | alarmu „Ciepło płynie do CWU grawitacyjnie” |
 
 Bezpieczeństwa kotła nie zapewnia Home Assistant, tylko termostat kotła, zawór termiczny (TZB)
-i Laddomat. Bez sondy kotła moduł nie pomoże przy przegrzaniu, więc taki układ traktuj jako
+i Laddomat. Temperaturę, od której kocioł sam schładza się wężownicą, wpisujesz w Ustawieniach → „Kocioł
+i drewno” → **„Zabezpieczenie kotła — zawór schładzający”** (Atmos: 95 °C, wartość z tabliczki zaworu).
+Alarm „Kocioł za gorący” podaje wtedy, czy zabezpieczenie prawdopodobnie już zadziałało, a przy zrzucie
+ciepła według bufora dopisuje, że moduł niczego tu nie przełącza — pompy idą według góry bufora. Bez sondy kotła moduł nie pomoże przy przegrzaniu, więc taki układ traktuj jako
 tymczasowy.
 
 ### Ustawienia Shelly
@@ -412,9 +415,9 @@ przełącznik w skrzynce:
   sam go otwiera i zamyka. Zrzut ciepła i ogranicznik zasilania mają pierwszeństwo. W trybie Ręczne zawór
   ustawia się przyciskami jak dotąd.
 
-**Kto przełącza:** AUTO ↔ RĘKA przy pompach — każdy użytkownik Home Assistanta (w domu wszyscy palą
-i grzeją wodę). Pozycję **0** ustawia i zdejmuje tylko administrator (to wyłącznik awaryjny, np. na czas
-prac albo bez wody w instalacji), tak samo blokadę siłownika.
+**Kto przełącza:** każdy użytkownik Home Assistanta — wszystkie trzy pozycje pomp (AUTO, 0 i RĘKA, także
+zdjęcie 0) oraz blokadę siłownika, tak jak przełącznik w skrzynce (w domu wszyscy palą i grzeją wodę).
+Każda zmiana wymaga potwierdzenia w okienku, a 0 i RĘKA mają osobne ostrzeżenie.
 
 **Siłownik zaworu** ma sam wyłącznik awaryjny: zablokowany zatrzymuje się i nie jest poruszany (także przy
 zrzucie ciepła i ograniczniku).
@@ -429,7 +432,7 @@ przełącznik AUTO–0–RĘKA w skrzynce działa niezależnie od panelu.
 
 | Alarm | Poziom |
 |---|---|
-| Przegrzanie kotła (≥ próg alarmu, Atmos: 92 °C) | krytyczny |
+| Kocioł za gorący (≥ próg alarmu, Atmos: 92 °C) — podaje, czy kocioł otworzył już swój zawór bezpieczeństwa | krytyczny |
 | Kocioł gorący (≥ próg ostrzeżenia, 88 °C) | ostrzeżenie |
 | Bufor pełny (góra ≥ 88 °C) | ostrzeżenie |
 | Spaliny za gorące (czujnik spalin ≥ próg przez 2 min, Atmos DC: 320 °C; koniec 20 K niżej) | ostrzeżenie |
@@ -558,9 +561,8 @@ doradcą, paleniami i dziennikiem są niżej, po przewinięciu.
 
 **Kto co może zmienić:** temperatury w domu (dzień, noc, godziny nocy, obniżenia w ciągu dnia) i wpisy
 zważonego drewna — **każdy użytkownik Home Assistanta** z dostępem do panelu, bo w domu palą i ustawiają
-temperaturę wszyscy — oraz przełączanie pomp między AUTO a RĘKA. Tryb pracy, ręczne sterowanie, pozycja 0
-(wyłącznik awaryjny) i blokada siłownika, czujniki, krzywa, progi alarmów i cała zakładka Ustawienia —
-tylko administrator.
+temperaturę wszyscy — oraz przełączniki AUTO / 0 / RĘKA (pompy i blokada siłownika). Tryb pracy, ręczne
+sterowanie, czujniki, krzywa, progi alarmów i cała zakładka Ustawienia — tylko administrator.
 
 Bufor jest narysowany tak, jak zaleca się go podłączać: zasilanie wężownicy CWU wychodzi z samej góry (najgorętsza
 warstwa), zasilanie CO — trochę niżej, przez zawór mieszający i pompę CO; powrót z grzejników wchodzi na dół.

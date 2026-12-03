@@ -176,6 +176,25 @@ def test_any_household_member_may_book_a_cleaning():
     assert not allowed({}, {"action": "valve_home"})
 
 
+
+def test_any_household_member_may_use_every_switch_position():
+    # bobrek 3.12.2026: everyone at home — AUTO, 0 and HAND on both pumps, taking a pump off 0, the valve's lock
+    src = (_DIR / "heating_ha.py").read_text(encoding="utf-8")
+    fn = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "_household_command")
+    ns = {"hm": hm, "Any": object}
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), "heating_ha.py", "exec"), ns)  # noqa: S102
+    allowed = ns["_household_command"]
+    locked = {"lockout": {"pump": True, "dhw_pump": True, "valve": True}}
+    for el in ("pump", "dhw_pump"):
+        for pos in ("auto", "off", "on"):
+            assert allowed({}, {"action": "set_switch", "element": el, "position": pos})
+            assert allowed(locked, {"action": "set_switch", "element": el, "position": pos})
+    assert allowed(locked, {"action": "unlock", "element": "valve"}) and allowed({}, {"action": "lock", "element": "valve"})
+    assert not allowed({}, {"action": "set_switch", "element": "valve", "position": "on"})
+    assert not allowed({}, {"action": "set_switch", "element": "pump", "position": "max"})
+    assert not allowed({}, {"action": "set_mode", "mode": "off"})
+
+
 # ── "spaliny za gorące" ────────────────────────────────────────────────────────
 
 def _tick(model, t, flue):

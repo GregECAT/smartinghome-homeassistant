@@ -1492,14 +1492,17 @@ HOUSEHOLD_KEYS = frozenset({"room_target_c", "room_night_c", "night_enabled", "n
 
 
 def _household_command(cfg: dict[str, Any], msg: dict[str, Any]) -> bool:
-    """What any HA user may do from the panel: book weighed wood, and turn a pump between AUTO and HAND (everyone
-    at home runs the CH pump or charges the hot water by hand). The 0 position — the emergency lock, also set for
-    maintenance or an empty installation — and taking a pump out of it stay with the administrator."""
+    """What any HA user may do from the panel: book weighed wood and the exchanger cleaning, and the AUTO / 0 / HAND
+    switches — every position of a pump (0, the emergency lock, and taking it off too) and the valve's lock: everyone
+    at home runs the pumps by hand or stops them, like the switch in the box (bobrek 3.12.2026). The mode, the manual
+    control and the settings stay with the administrator."""
     action = msg.get("action")
     if action in ("log_load", "undo_load", "log_clean", "undo_clean"):
         return True
-    if action == "set_switch" and msg.get("position") in ("auto", "on") and msg.get("element") in hm.FORCE_ELEMENTS:
-        return not (cfg.get("lockout") or {}).get(msg["element"])
+    if action == "set_switch":
+        return msg.get("element") in hm.FORCE_ELEMENTS and msg.get("position") in ("auto", "off", "on")
+    if action in ("lock", "unlock"):
+        return msg.get("element") in hm.LOCK_ELEMENTS
     return False
 
 
@@ -1563,8 +1566,8 @@ async def ws_heating_command(hass: HomeAssistant, connection, msg: dict[str, Any
         return
     if not _is_admin(connection) and not _household_command(manager.cfg, msg):
         connection.send_error(msg["id"], "unauthorized",
-                              "Bez uprawnień administratora: drewno, a pompy tylko AUTO ↔ RĘKA (pozycję 0 i jej "
-                              "zdjęcie, tryb pracy i ręczne sterowanie zmienia administrator)")
+                              "Bez uprawnień administratora: drewno i przełączniki AUTO / 0 / RĘKA (tryb pracy, "
+                              "ręczne sterowanie i ustawienia zmienia administrator)")
         return
     try:
         payload = await manager.async_command(msg["action"], msg)

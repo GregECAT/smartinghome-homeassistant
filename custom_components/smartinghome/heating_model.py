@@ -179,6 +179,7 @@ DEFAULTS: dict[str, Any] = {
     "fan_quiet_to": 7,
     "warn_c": None,             # None → profile
     "alarm_c": None,
+    "tzb_c": None,              # None → profile; the boiler's own thermal safety valve (cooling coil) opens here
     "laddomat_on_c": None,      # None → profile; the boiler's own thermostat starts the Laddomat pump here
     "dump_top_c": None,         # heat dump by the buffer: None → by the boiler and buffer together (boiler ≥ alarm − 2, or
                                 # ≥ warn with a full buffer, or top ≥ full + 4); a number → once the buffer's TOP is this hot,
@@ -494,7 +495,7 @@ def normalize(cfg: dict[str, Any] | None) -> dict[str, Any]:
     out["floor_view_only"] = [i < len(views) and views[i] is True for i in range(MAX_FLOORS)]
     out["room_floor"] = int(_num(raw.get("room_floor"), 0, 0, out["floors"] - 1))
     out["room_ref"] = _room_ref(raw, out)
-    out["warn_c"] = _num(raw.get("warn_c"), profile["warn_c"], 70.0, 94.0)
+    out["warn_c"] = _num(raw.get("warn_c"), profile["warn_c"], 70.0, 96.0)
     out["alarm_c"] = _num(raw.get("alarm_c"), profile["alarm_c"], out["warn_c"] + 1.0, 98.0)
     out["laddomat_on_c"] = _num(raw.get("laddomat_on_c"), profile["laddomat_on_c"], 40.0, 90.0)
     out["flue_alarm_c"] = _num(raw.get("flue_alarm_c"), profile["flue_alarm_c"], 150.0, 500.0)
@@ -502,7 +503,7 @@ def normalize(cfg: dict[str, Any] | None) -> dict[str, Any]:
     out["dump_top_c"] = None if top is None or top <= 0 else round(min(max(top, 80.0), 98.0), 1)
     out["efficiency"] = _num(raw.get("efficiency"), profile["efficiency"], 0.4, 0.95)
     out["wood_kwh_per_kg"] = _num(raw.get("wood_kwh_per_kg"), WOOD_KWH_PER_KG, 2.5, 5.2)
-    out["tzb_c"] = profile["tzb_c"]
+    out["tzb_c"] = _num(raw.get("tzb_c"), profile["tzb_c"], 85.0, 110.0)
     out["min_return_c"] = profile["min_return_c"]
 
     # control
@@ -581,7 +582,7 @@ def normalize(cfg: dict[str, Any] | None) -> dict[str, Any]:
     return out
 
 
-OPTIONAL_DEFAULTS = ("buffer_min_c", "warn_c", "alarm_c", "efficiency", "curve_slope", "supply_max_c",
+OPTIONAL_DEFAULTS = ("buffer_min_c", "warn_c", "alarm_c", "tzb_c", "efficiency", "curve_slope", "supply_max_c",
                      "laddomat_on_c")
 
 
@@ -1385,16 +1386,23 @@ class HeatingModel:
             # independent: "hot" stays active under "overheat" (shown hidden), so a short overheat
             # doesn't send "resolved" for the warning and then a new warning
             if t_boiler >= cfg["alarm_c"] or ("heating_overheat" in active and t_boiler >= cfg["alarm_c"] - hyst):
+                tzb = cfg["tzb_c"]
+                valve = (f"kocioł prawdopodobnie otworzył już swój zawór bezpieczeństwa (schładzanie od {tzb:.0f} °C)"
+                         if t_boiler >= tzb else f"od {tzb:.0f} °C kocioł sam otworzy swój zawór bezpieczeństwa (schładzanie)")
+                # by the buffer the module starts nothing from the boiler's temperature — say so, the boiler acts itself
+                by_buffer = (f" Moduł niczego tu nie przełącza: pompy i zrzut ciepła działają według bufora (góra od "
+                             f"{cfg['dump_top_c']:.0f} °C)." if cfg.get("dump_top_c") is not None else "")
                 out.append(AlarmSpec(
-                    "heating_overheat", "critical", f"Przegrzanie kotła: {t_boiler:.0f} °C",
-                    f"Wyjście z kotła {t_boiler:.0f} °C — zawór termiczny otwiera się przy {cfg['tzb_c']:.0f} °C.",
+                    "heating_overheat", "critical", f"Kocioł za gorący: {t_boiler:.0f} °C",
+                    f"Wyjście z kotła {t_boiler:.0f} °C — {valve}.{by_buffer}",
                     "Nie dokładaj drewna i nie otwieraj drzwiczek zasypowych. Sprawdź, czy pracuje pompa "
                     "Laddomatu; odbierz ciepło (pompa CO, otwarty zawór mieszający, grzejniki).",
                     hold_s=30))
             if t_boiler >= cfg["warn_c"] or ("heating_hot" in active and t_boiler >= cfg["warn_c"] - hyst):
                 out.append(AlarmSpec(
                     "heating_hot", "warning", f"Kocioł gorący: {t_boiler:.0f} °C",
-                    f"Wyjście z kotła {t_boiler:.0f} °C, próg alarmu {cfg['alarm_c']:.0f} °C.",
+                    f"Wyjście z kotła {t_boiler:.0f} °C; alarm „za gorący” od {cfg['alarm_c']:.0f} °C, zawór "
+                    f"bezpieczeństwa kotła od {cfg['tzb_c']:.0f} °C.",
                     "Nie dokładaj drewna; sprawdź, czy bufor jeszcze przyjmuje ciepło.", hold_s=60))
 
         flue = self.t("flue_gas")
@@ -1495,8 +1503,8 @@ class HeatingModel:
                 "heating_grid_outage", "critical", "Zanik prądu w trakcie palenia",
                 "Sieć nie ma napięcia, a w kotle się pali. Jeśli kotłownia nie jest zasilana z falownika "
                 "(wyjście awaryjne), pompy i wentylator kotła stoją.",
-                "Nie dokładaj drewna. Sprawdź pompę Laddomatu i temperaturę kotła; zawór termiczny 95 °C "
-                "schłodzi kocioł tylko wtedy, gdy w kranie jest woda pod ciśnieniem.", hold_s=20))
+                f"Nie dokładaj drewna. Sprawdź pompę Laddomatu i temperaturę kotła; zawór bezpieczeństwa kotła "
+                f"({cfg['tzb_c']:.0f} °C) schłodzi kocioł tylko wtedy, gdy w kranie jest woda pod ciśnieniem.", hold_s=20))
 
         out.extend(self.external)
 

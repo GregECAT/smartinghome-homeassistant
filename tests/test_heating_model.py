@@ -43,7 +43,7 @@ def test_normalize_defaults_and_clamps():
     c = hm.normalize({"buffer_l": "abc", "warn_c": 200, "offsets": {"buffer_top": 99}, "profile": "nope"})
     assert c["buffer_l"] == 1000.0
     assert c["profile"] == "atmos_dc"
-    assert c["warn_c"] == 94.0 and c["alarm_c"] > c["warn_c"]
+    assert c["warn_c"] == 96.0 and c["alarm_c"] > c["warn_c"]
     assert c["offsets"]["buffer_top"] == 15.0
     assert c["buffer_min_c"] == 40.0 and c["supply_max_c"] == 75.0
     floor = hm.normalize({"emitters": "floor"})
@@ -316,8 +316,9 @@ def test_to_settings_keeps_profile_defaults_empty():
     assert stored["warn_c"] is None and stored["alarm_c"] == 90.0
     assert stored["entities"]["buffer_top"] == "sensor.t"
     assert stored["supply_max_c"] is None and stored["safety_dump"] is None and stored["curve_slope"] is None
-    assert "tzb_c" not in stored                      # derived from the profile, never stored
+    assert stored["tzb_c"] is None                     # left at the profile → stored empty
     norm = hm.normalize(stored)
+    assert norm["tzb_c"] == 95.0 and hm.to_settings({"tzb_c": 97})["tzb_c"] == 97.0
     assert norm["warn_c"] == 88.0 and norm["supply_max_c"] == 75.0 and norm["safety_dump"] is True
     floor = hm.normalize({**stored, "emitters": "floor"})
     assert floor["supply_max_c"] == 45.0 and floor["safety_dump"] is False and floor["curve_slope"] == 0.5
@@ -327,3 +328,37 @@ def test_probe_offset_allows_a_pipe_strapped_probe_up_to_15_k():
     assert hm.normalize({"offsets": {"boiler_out": 10}})["offsets"]["boiler_out"] == 10.0
     assert hm.normalize({"offsets": {"boiler_out": 25}})["offsets"]["boiler_out"] == hm.OFFSET_MAX_K == 15.0
     assert hm.normalize({"offsets": {"buffer_top": -20}})["offsets"]["buffer_top"] == -15.0
+
+
+def test_hot_and_too_hot_boiler_by_the_boilers_own_safety():
+    # bobrek 3.12.2026: hot from 95 °C, too hot from 97 °C — where the boiler opens its own safety valve; the pumps
+    # and the heat dump go by the buffer (top 93 °C), so the module only tells
+    model = hm.HeatingModel({**CFG, "warn_c": 95, "alarm_c": 97, "tzb_c": 97, "dump_top_c": 93})
+    assert model.cfg["warn_c"] == 95.0 and model.cfg["tzb_c"] == 97.0
+
+    def run(temp, seconds, t0):
+        t = t0
+        while t < t0 + seconds:
+            model.update({"boiler_out": str(temp), "buffer_top": "80", "buffer_bottom": "60"}, now=t)
+            model.evaluate_alarms(t)
+            t += 10
+        return t
+
+    t = run(94.0, 200, 0)
+    assert not model.active_alarms()
+    t = run(95.5, 90, t)
+    hot = {a.id: a for a in model.active_alarms()}["heating_hot"]
+    assert hot.title == "Kocioł gorący: 96 °C" or hot.title == "Kocioł gorący: 95 °C"
+    assert "za gorący” od 97 °C" in hot.message and "od 97 °C." in hot.message
+    run(97.5, 60, t)
+    too = {a.id: a for a in model.active_alarms()}["heating_overheat"]
+    assert too.title.startswith("Kocioł za gorący")
+    assert "prawdopodobnie otworzył już swój zawór bezpieczeństwa (schładzanie od 97 °C)" in too.message
+    assert "według bufora (góra od 93 °C)" in too.message
+    # by the boiler (no dump_top_c) the module does act — no such sentence
+    by_boiler = hm.HeatingModel({**CFG, "alarm_c": 92})
+    for t in range(0, 60, 10):
+        by_boiler.update({"boiler_out": "93", "buffer_top": "70", "buffer_bottom": "50"}, now=t)
+        by_boiler.evaluate_alarms(t)
+    msg = {a.id: a for a in by_boiler.active_alarms()}["heating_overheat"].message
+    assert "od 95 °C kocioł sam otworzy" in msg and "według bufora" not in msg
