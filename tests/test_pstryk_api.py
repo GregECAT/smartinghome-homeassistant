@@ -141,3 +141,44 @@ def test_breakeven_threshold_matches_equal_cost():
     assert abs(be["pstryk_avg"] - 1.3) < 1e-9 and abs(be["threshold"] - 0.9) < 1e-9  # 1.0 + (1.2 − 1.3)
     assert abs(be["margin"] + 0.1) < 1e-9 and be["daily"][0]["hours"] == 2
     assert pa.breakeven({}, h, h, lambda k, r: 0) is None
+
+
+# Live shape since the sales contract (2026-12-01): fixed distribution in every hour, with its own VAT
+DEC_COST = {"energy_cost_net": 1.0, "service_cost_net": 0.11, "var_dist_cost_net": 0.185, "var_dist_cost_vat": 0.0426,
+            "fix_dist_cost_net": 0.1116, "fix_dist_cost_vat": 0.0257, "power_fee_cost_net": 0, "excise": 0.005,
+            "vat": 1.295 * 0.23 + 0.0257}
+DEC_COST["energy_import_cost"] = 1.295 + 0.1116 + DEC_COST["vat"] + 0.005
+
+
+def test_hour_gross_leaves_out_fixed_distribution():
+    h = datetime(2026, 12, 2, 10, tzinfo=UTC)
+    stored = {}
+    pa.merge_hours(stored, pa.parse_frames({"frames": [_frame(h, imp=1.0, cost=DEC_COST)]}), NOW)
+    row = stored[int(h.timestamp()) // 3600]
+    assert abs(pa.hour_gross(row) - (1.295 * 1.23 + 0.005)) < 1e-9
+    assert abs(pa.hour_gross(row, include_fixed=True) - DEC_COST["energy_import_cost"]) < 1e-9
+    # no fix_dist_cost_vat → 23 % of the net part
+    c = {k: v for k, v in DEC_COST.items() if k != "fix_dist_cost_vat"}
+    assert abs(pa.fixed_cost(c)[1] - 0.1116 * 1.23) < 1e-9
+
+
+def test_breakeven_ignores_fixed_distribution():
+    h = datetime(2026, 12, 2, 10, tzinfo=UTC)
+    stored = {}
+    pa.merge_hours(stored, pa.parse_frames({"frames": [_frame(h + timedelta(hours=i), imp=1.0, cost=DEC_COST)
+                                                       for i in range(2)]}), NOW)
+    be = pa.breakeven(stored, h, h + timedelta(hours=2), lambda k, r: r["i"] * 1.2)
+    # the same as test_breakeven_threshold_matches_equal_cost: fixed distribution moves nothing
+    assert abs(be["pstryk_avg"] - 1.3) < 1e-9 and abs(be["threshold"] - 0.9) < 1e-9
+
+
+def test_period_reports_fixed_part_separately():
+    h = datetime(2026, 12, 2, 0, tzinfo=UTC)
+    stored = {}
+    pa.merge_hours(stored, pa.parse_frames({"frames": [_frame(h + timedelta(hours=i), cost=DEC_COST)
+                                                       for i in range(10)]}), NOW)
+    p = pa.period(stored, h, h + timedelta(hours=10))
+    assert p["fixed_net"] == round(10 * 0.1116, 2) and p["fixed_gross"] == round(10 * (0.1116 + 0.0257), 2)
+    assert abs((p["net"] - p["fixed_net"]) - 10 * 1.3) < 0.011
+    old = pa.period({}, h, h)
+    assert old["fixed_net"] == 0 and old["fixed_gross"] == 0

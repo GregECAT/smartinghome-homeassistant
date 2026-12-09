@@ -46,7 +46,7 @@ STAT_IMPORT = f"{DOMAIN}:pstryk_consumption"
 STAT_EXPORT = f"{DOMAIN}:pstryk_export"
 STAT_COST = f"{DOMAIN}:pstryk_cost"
 STAT_TARIFF_COST = f"{DOMAIN}:pstryk_tariff_cost"
-STATS_VERSION = 3  # 2: + pstryk_cost, 3: + tariff cost of the same kWh
+STATS_VERSION = 4  # 2: + pstryk_cost, 3: + tariff cost of the same kWh, 4: cost without fixed distribution
 
 
 class AuthFailed(Exception):
@@ -223,7 +223,8 @@ class PstrykMeter:
         prices = self._buy_prices()
 
         def cost(key: int, row: dict[str, Any]) -> float:
-            # Pstryk's own cost; an hour without it (no contract yet, API gap): kWh × the
+            # Pstryk's own cost of the hour's kWh (without the fixed part of distribution —
+            # compared with the tariff's cost of the same kWh); an hour without it (no contract yet, API gap): kWh × the
             # Pstryk.pl buy price (gross, all-in — matched Pstryk's cost on 2026-11-05)
             gross = pa.hour_gross(row)
             if gross is None:

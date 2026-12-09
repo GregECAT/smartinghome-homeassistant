@@ -556,7 +556,8 @@ class SmartingHomeMeterPanel extends HTMLElement {
       return `<div class="rows" style="margin-top:8px">
         <div class="row"><span class="k"><b>${esc(title)}</b> <span class="muted">· ${p.hours} h</span></span><span class="v">${this._num(p.kwh, 1)} kWh</span></div>
         ${p.net !== null && p.net !== undefined ? `${parts}
-        <div class="row total"><span class="k" style="color:#e0e6ed">Koszt według Pstryk</span><span class="v">${this._showGross && p.gross !== null ? this._zl(p.gross / 1.23) : this._zl(p.net)}</span></div>` : `<div class="hint">Pstryk nie podaje jeszcze kosztu tych godzin — zwykle do startu umowy sprzedaży.</div>`}
+        <div class="row total"><span class="k" style="color:#e0e6ed">Koszt według Pstryk</span><span class="v">${this._showGross && p.gross !== null ? this._zl(p.gross / 1.23) : this._zl(p.net)}</span></div>
+        ${p.fixed_net >= 0.005 ? `<div class="row"><span class="k muted">Koszt samych kWh (bez dystrybucji stałej — tę płacisz też w taryfie)</span><span class="v">${this._showGross && p.gross !== null ? this._zl((p.gross - p.fixed_gross) / 1.23) : this._zl(p.net - p.fixed_net)}</span></div>` : ""}` : `<div class="hint">Pstryk nie podaje jeszcze kosztu tych godzin — zwykle do startu umowy sprzedaży.</div>`}
       </div>`;
     };
     return `<div class="card" id="pstryk-meter"><h3>Miernik Pstryk <small>przez API Pstryk · tylko odczyt</small></h3>
@@ -567,7 +568,7 @@ class SmartingHomeMeterPanel extends HTMLElement {
       </div>
       ${block(m.today, "Dziś")}${block(m.current_month, "Ten miesiąc")}${block(m.previous_month, "Poprzedni miesiąc")}
       <div class="hint">Dane godzinowe co 20 min, moc co 5 min. Statystyki HA: zużycie <b>${esc(m.statistic_id || "smartinghome:pstryk_consumption")}</b>,
-        koszt według Pstryk <b>${esc(m.cost_statistic_id || "smartinghome:pstryk_cost")}</b> (oba do panelu Energia) i koszt tych samych kWh w taryfie z faktury
+        koszt tych kWh według Pstryk, bez stałej części dystrybucji <b>${esc(m.cost_statistic_id || "smartinghome:pstryk_cost")}</b> (oba do panelu Energia) i koszt tych samych kWh w taryfie z faktury
         <b>${esc(m.tariff_cost_statistic_id || "smartinghome:pstryk_tariff_cost")}</b> — do wykresu porównawczego. Brak odczytu przez 3 h → powiadomienie; według umowy po 30 dobach bez danych w roku Pstryk rozlicza po cenie stałej.</div>
     </div>`;
   }

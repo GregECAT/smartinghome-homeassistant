@@ -37,6 +37,13 @@ EXPORT = "energy_active_export_register"
 # Pstryk's net cost parts of an imported kWh (what the invoice adds up)
 NET_PARTS = ("energy_cost_net", "service_cost_net", "var_dist_cost_net", "fix_dist_cost_net",
              "power_fee_cost_net")
+# Live since the sales contract started (2026-12-01): every hour also carries the fixed
+# part of distribution (fix_dist_cost_net + fix_dist_cost_vat, ~0.14 zł gross an hour
+# whatever the use). It is a monthly fixed fee, already among the tariff's fixed fees, so
+# everything compared with the tariff's cost of the same kWh (cost statistic, break-even)
+# leaves it out. VAR_NET_PARTS — the parts that scale with the kWh.
+FIXED_PARTS = ("fix_dist_cost_net",)
+VAR_NET_PARTS = tuple(k for k in NET_PARTS if k not in FIXED_PARTS)
 COST_LABELS = {
     "energy_cost_net": "Energia (TGE)",
     "service_cost_net": "Opłata za obsługę",
@@ -167,16 +174,30 @@ def last_data(frames: Iterable[Mapping[str, Any]]) -> datetime | None:
     return max(starts) if starts else None
 
 
-def hour_gross(row: Mapping[str, Any]) -> float | None:
-    """Pstryk's gross cost of one stored hour (None when the API sent no cost)."""
+def fixed_cost(c: Mapping[str, Any]) -> tuple[float, float]:
+    """(net, gross) of the fixed parts in a cost dict (one hour or a sum of hours)."""
+    net = sum(c.get(k, 0.0) for k in FIXED_PARTS)
+    vat = sum(c[k[:-4] + "_vat"] if k[:-4] + "_vat" in c else c.get(k, 0.0) * VAT_RATE
+              for k in FIXED_PARTS)
+    return net, net + vat
+
+
+def hour_gross(row: Mapping[str, Any], include_fixed: bool = False) -> float | None:
+    """Pstryk's gross cost of one stored hour (None when the API sent no cost).
+
+    Without include_fixed: the cost of the hour's kWh — the fixed part of distribution is
+    left out (a monthly fee, counted with the tariff's fixed fees).
+    """
     c = row.get("c") or {}
     if not c:
         return None
     if "energy_import_cost" in c:
-        return float(c["energy_import_cost"])
-    parts = sum(c.get(k, 0.0) for k in NET_PARTS)
-    vat = c["vat"] if "vat" in c else parts * VAT_RATE
-    return parts + vat + sum(c.get(k, 0.0) for k in EXCISE_KEYS)
+        total = float(c["energy_import_cost"])
+    else:
+        parts = sum(c.get(k, 0.0) for k in NET_PARTS)
+        vat = c["vat"] if "vat" in c else parts * VAT_RATE
+        total = parts + vat + sum(c.get(k, 0.0) for k in EXCISE_KEYS)
+    return total if include_fixed else total - fixed_cost(c)[1]
 
 
 def statistic_rows(stored: Mapping[int, Mapping[str, Any]], field: Any, from_key: int | None
@@ -215,6 +236,7 @@ def period(stored: Mapping[int, Mapping[str, Any]], start: datetime, end: dateti
     if gross is None and priced:
         vat = cost["vat"] if "vat" in cost else parts * VAT_RATE
         gross = parts + vat + excise
+    fixed_net, fixed_gross = fixed_cost(cost)
     return {
         "hours": len(rows),
         "priced_hours": priced,
@@ -223,6 +245,10 @@ def period(stored: Mapping[int, Mapping[str, Any]], start: datetime, end: dateti
         "cost": {k: round(v, 2) for k, v in sorted(cost.items())},
         "net": round(net, 2) if priced else None,
         "gross": round(gross, 2) if gross is not None else None,
+        # net / gross include the fixed part of distribution (what Pstryk bills); the
+        # cost of the kWh alone = net − fixed_net, gross − fixed_gross
+        "fixed_net": round(fixed_net, 2),
+        "fixed_gross": round(fixed_gross, 2),
     }
 
 
@@ -232,7 +258,8 @@ def breakeven(stored: Mapping[int, Mapping[str, Any]], start: datetime, end: dat
 
     Uses hours in [start, end) with a reading and Pstryk's cost (energy_cost_net = the
     exchange-price part). tariff_net(key, row) → the tariff's netto cost of that hour
-    (energy + variable distribution + per-kWh fees). Pstryk's netto = NET_PARTS + excise.
+    (energy + variable distribution + per-kWh fees). Pstryk's netto = VAR_NET_PARTS + excise
+    (the fixed part of distribution is a monthly fee on both sides, so it stays out).
     market_avg — consumption-weighted exchange price paid; threshold — the weighted
     average exchange price at which both would cost the same with this hourly shape:
     market_avg + (tariff − Pstryk) / kWh. Below the threshold Pstryk is cheaper.
@@ -248,7 +275,7 @@ def breakeven(stored: Mapping[int, Mapping[str, Any]], start: datetime, end: dat
         kwh = float(row.get("i") or 0.0)
         if not a <= key < b or row.get("live") or kwh <= 0 or "energy_cost_net" not in c:
             continue
-        pst = sum(c.get(k, 0.0) for k in NET_PARTS) + sum(c.get(k, 0.0) for k in EXCISE_KEYS)
+        pst = sum(c.get(k, 0.0) for k in VAR_NET_PARTS) + sum(c.get(k, 0.0) for k in EXCISE_KEYS)
         vals = (kwh, float(c["energy_cost_net"]), pst, float(tariff_net(key, row)))
         day = hour_dt(key).astimezone(tz).date().isoformat()
         d = days.setdefault(day, [0.0, 0.0, 0.0, 0.0, 0])
