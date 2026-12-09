@@ -241,6 +241,19 @@ spaliny przez 15 minut są chłodniejsze niż 80 °C. Ładowanie przerwane końc
   ciepło do CWU trafia głównie ze zrzutu przy gorącym kotle. Pewniejsze jest sterowanie według sondy CWU:
   pompa ładuje wtedy zasobnik w trakcie każdego palenia, aż do zadanej.
 
+### CWU przy paleniu dopiero od naładowania bufora
+
+Pole **Przy paleniu ładuj CWU od naładowania bufora (%)** (karta Pompa ładująca CWU, od v1.120.0) ustawia
+pierwszeństwo bufora. Gdy w kotle się pali, pompa CWU czeka, aż duży bufor naładuje się do podanego procentu
+(na bobrku 82 %). Ciepło z kotła trafia najpierw do bufora, a zasobnik CWU dostaje je, gdy bufor jest prawie
+pełny. Na schemacie przy pompie CWU widać wtedy „czeka: bufor 82 %”.
+
+- Ładowanie, które już trwa, idzie do 5 punktów poniżej progu (zasobnik sam trochę rozładowuje bufor), żeby
+  pompa nie przełączała się co chwilę na granicy progu.
+- Bez palenia, przy nieznanym stanie kotła i bez odczytu bufora CWU ładuje się jak dotąd.
+- **Zrzut ciepła z gorącego kotła do CWU działa zawsze**, bo jest zabezpieczeniem.
+- Puste pole wyłącza czekanie.
+
 ### Najpierw bufor (test)
 
 Opcja **Najpierw bufor** (Ustawienia → Krzywa grzewcza, domyślnie wyłączona, tylko w trybie Auto) zmienia

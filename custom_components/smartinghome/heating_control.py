@@ -71,6 +71,9 @@ RETRY_S = 120.0             # an actuator that didn't take a command: next try a
 RETRY_SAFETY_S = 30.0
 
 # pump
+# dhw_fire_min_pct: a charge already running goes on down to this many points below the threshold (the tank itself
+# draws the buffer a little) — no on / off around the threshold
+DHW_FIRE_HYST_PCT = 5.0
 PUMP_MIN_ON_S = 300.0
 PUMP_MIN_OFF_S = 300.0
 VALVE_PARK_AFTER_S = 120.0   # the CH pump off this long → close the mixing valve (no gravity flow to the radiators)
@@ -582,6 +585,7 @@ class ControlInput:
     firing: bool | None = None       # a fire in the boiler (model state ignition … burnout, or an open session)
     weekday: int | None = None       # local day of the week, Monday = 0 (setback periods); None: every day
     fire_start: float | None = None  # when the current fire (the model's session) started
+    buffer_pct: float | None = None  # the buffer's charge (heating_model.buffer_state charge_pct)
 
 
 @dataclass
@@ -592,6 +596,7 @@ class DhwPlan:
     reason: str = ""
     source_c: float | None = None
     dump: bool = False           # above the normal target (dhw_dump)
+    buffer_wait: float | None = None   # held during a fire until the buffer holds this much (dhw_fire_min_pct)
 
 
 @dataclass
@@ -1014,16 +1019,35 @@ class HeatingController:
         dhw_fire_only: without a fire in the boiler the tank is not charged at all — the heat stays in the buffer
         for the house (a 500 L tank lasts a day or two; bobrek 22.11.2026: the 05–06 window took ~20 kWh out of a
         cooling buffer just before lighting). The hot-boiler dump (force) is safety and is never held back."""
+        charging = self.dhw_charging or inp.dhw_pump_on is True      # as the last tick left it
         plan = self._dhw_rule(inp)
         if self._bf_hold and not plan.force:
             self.dhw_charging = False
             return DhwPlan(source_c=plan.source_c, reason=self._bf_hold)
+        wait = self._dhw_fire_wait(inp, charging)
+        if wait is not None and plan.want and not plan.force:
+            self.dhw_charging = False
+            return DhwPlan(source_c=plan.source_c, buffer_wait=wait,
+                           reason=f"przy paleniu CWU czeka, aż bufor naładuje się do {wait:.0f} % "
+                                  f"(teraz {inp.buffer_pct:.0f} %)")
         if self.cfg.get("dhw_fire_only") and not inp.firing and not plan.force:
             self.dhw_charging = False
             why = "stan kotła nieznany" if inp.firing is None else "w kotle się nie pali"
             return DhwPlan(urgent=True, source_c=plan.source_c,
                            reason=f"CWU ładowana tylko przy paleniu — {why}")
         return plan
+
+    def _dhw_fire_wait(self, inp: ControlInput, charging: bool) -> float | None:
+        """dhw_fire_min_pct: while a fire burns, the tank waits until the buffer holds that much — the boiler's heat
+        goes into the buffer first and the tank takes it once the buffer is nearly full (bobrek 9.12.2026: the tank
+        charged from a 30 % buffer during the fire). A charge that runs goes on down to DHW_FIRE_HYST_PCT below.
+        No hold without a fire, with the fire unknown or without a buffer reading. Returns the threshold while the
+        tank waits, else None."""
+        lim = self.cfg.get("dhw_fire_min_pct")
+        if not lim or inp.firing is not True or inp.buffer_pct is None:
+            return None
+        need = lim - DHW_FIRE_HYST_PCT if charging else lim
+        return None if inp.buffer_pct >= need else float(lim)
 
     def _dhw_rule(self, inp: ControlInput) -> DhwPlan:
         cfg = self.cfg

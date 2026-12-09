@@ -368,6 +368,8 @@ class HeatingManager:
                 firing=(True if self.model.state in hm.FIRE_STATES or self.model.session is not None
                         else None if self.model.state == "unknown" else False),
                 fire_start=hm._f((self.model.session or {}).get("start")),
+                buffer_pct=(hm.buffer_state(cfg, self.model.t("buffer_top"), self.model.t("buffer_bottom"))
+                            or {}).get("charge_pct"),
             ))
             for line in out.log:
                 self._log(line, now)
@@ -473,7 +475,7 @@ class HeatingManager:
                 "lockout": dict(cfg["lockout"]),
                 "force_on": dict(cfg["force_on"]),
                 "dhw_pump": {"configured": dhw_pump_configured, "on": dhw_pump_on, "want": out.dhw.want,
-                             "reason": out.dhw.reason, "dump": out.dhw.dump,
+                             "reason": out.dhw.reason, "dump": out.dhw.dump, "buffer_wait": out.dhw.buffer_wait,
                              "source_c": None if out.dhw.source_c is None else round(out.dhw.source_c, 1)},
                 "fan": fan,
             }
