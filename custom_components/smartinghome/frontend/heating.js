@@ -113,6 +113,7 @@ const hystHint = (h, target) => {
 };
 const fmtTime = (ts) => (ts ? new Date(ts * 1000).toLocaleString("pl-PL", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—");
 const hhmm = (ts) => (ts ? new Date(ts * 1000).toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit" }) : "—");
+const leadTxt = (h) => { const m = Math.round((Number(h) || 0) * 60); return m < 60 || m % 30 ? `${m} min` : `${num(m / 60, 1)} h`; };
 const fmtHours = (h) => {
   if (h == null) return "—";
   const m = Math.round(h * 60);
@@ -777,7 +778,8 @@ class SmartingHomeHeatingPanel extends HTMLElement {
     if (!a.locked && a.firing && a.full_kg) chips.push(a.full_now
       ? `<span class="chip hot">🪵 Pora dołożyć <b>~${num(a.full_kg, 0)} kg</b></span>`
       : a.full_at ? `<span class="chip">🪵 Dołóż <b>~${num(a.full_kg, 0)} kg</b> od <b>${hhmm(a.full_at)}</b></span>` : "");
-    if (!a.locked && !a.firing && a.light_at) chips.push(`<span class="chip hot">🪵 Rozpal do <b>${hhmm(a.light_at)}</b>${a.wood_kg != null ? ` · ${num(a.wood_kg, 0)} kg` : ""}</span>`);
+    // lighting: just before the heat runs out — a full load burnt out in one go, then the buffer until the next fire
+    if (!a.locked && !a.firing && a.light_at) chips.push(`<span class="chip hot" title="Załaduj od razu pełny załadunek i zostaw kocioł do wypalenia${a.after_empty_at ? ` — ciepła wystarczy potem do ok. ${hhmm(a.after_empty_at)}` : ""}">🪵 ${a.light_now ? "Rozpal <b>teraz</b>" : `Rozpal do <b>${hhmm(a.light_at)}</b>`}${a.wood_kg != null ? ` · ${num(a.wood_kg, 0)} kg` : ""}${a.after_empty_at ? ` → ciepła do <b>${hhmm(a.after_empty_at)}</b>` : ""}</span>`);
     if (st.runtime_h != null && (a.locked || !a.empty_at)) chips.push(`<span class="chip">⏳ Bufor na <b>${fmtHours(st.runtime_h)}</b></span>`);
     chips.push(`<span class="chip ghost">odczyt ${hhmm(st.updated)}</span>`);
     let html = `<div class="chips">${chips.join("")}</div>`;
@@ -1084,9 +1086,10 @@ class SmartingHomeHeatingPanel extends HTMLElement {
         const f = fl[i] || {};
         const name = `${f.ref ? "◉ " : ""}${esc(f.name || "")}`;
         const tt = f.temp_c != null ? `${num(f.temp_c)}°` : "—";
-        if (y0 === 62) {      // under the roof
-          s += `<text x="895" y="106" text-anchor="middle" class="t-s">${name}${f.humidity != null ? ` · ${num(f.humidity, 0)}%` : ""}</text>
-            <text x="895" y="140" text-anchor="middle" class="t-l" style="fill:${f.temp_c != null ? "#e0e6ed" : "#64748b"}">${tt}</text>`;
+        if (y0 === 62) {      // under the roof: name, temperature, humidity below it (as on the storeys) — inside the roof lines
+          s += `<text x="895" y="110" text-anchor="middle" class="t-s">${name}</text>
+            <text x="895" y="136" text-anchor="middle" class="t-l" style="fill:${f.temp_c != null ? "#e0e6ed" : "#64748b"}">${tt}</text>
+            ${f.humidity != null && f.temp_c != null ? `<text x="895" y="153" text-anchor="middle" class="t-s">${num(f.humidity, 0)}%</text>` : ""}`;
           continue;
         }
         const cy = (y0 + y1) / 2;
@@ -1378,8 +1381,10 @@ class SmartingHomeHeatingPanel extends HTMLElement {
         <div class="s">${full}${full ? "<br>" : ""}${perKg}${boiler}</div></div>`;
     }
     const lbl = a.light_at ? "Załaduj przy rozpaleniu" : "Załaduj";
+    const cycle = a.after_empty_at
+      ? `<br><b style="color:#e0e6ed">całość od razu i do wypalenia → ciepła do ${hhmm(a.after_empty_at)}</b>${a.next_light_at ? `, następne rozpalenie ok. ${hhmm(a.next_light_at)}` : ""}` : "";
     return `<div><div class="lbl">${lbl}</div><div class="v">${a.wood_kg != null ? num(a.wood_kg, 0) : "—"}<small>kg</small></div>
-      <div class="s">${a.fill_kwh != null ? `${num(a.fill_kwh)} kWh: bufor, CWU i dom przez ${num(c.burn_hours, 0)} h` : ""}<br>${perKg}${boiler}</div></div>`;
+      <div class="s">${a.fill_kwh != null ? `${num(a.fill_kwh)} kWh: bufor, CWU i dom przez ${num(c.burn_hours, 0)} h` : ""}${cycle}<br>${perKg}${boiler}</div></div>`;
   }
 
   _advisorHtml(st) {
@@ -1394,8 +1399,8 @@ class SmartingHomeHeatingPanel extends HTMLElement {
     const basis = a.basis === "model" ? "z modelu domu i prognozy pogody" : a.basis === "trend" ? "z odbioru w ostatniej godzinie" : "";
     html += `<div class="ctl">
       <div><div class="lbl">Bufor wystarczy do</div><div class="v">${a.empty_at ? fmtTime(a.empty_at) : "—"}</div><div class="s">${esc(basis)}</div></div>
-      <div><div class="lbl">Rozpal do</div><div class="v" style="color:#f7b731">${a.firing ? "pali się" : a.light_at ? fmtTime(a.light_at) : "—"}</div>
-        <div class="s">${a.firing ? "" : `z wyprzedzeniem ${num(d.config.light_lead_h, 1)} h`}</div></div>
+      <div><div class="lbl">Rozpal do</div><div class="v" style="color:#f7b731">${a.firing ? "pali się" : a.light_now ? "teraz" : a.light_at ? fmtTime(a.light_at) : "—"}</div>
+        <div class="s">${a.firing ? "" : `${leadTxt(d.config.light_lead_h)} przed końcem ciepła`}</div></div>
       ${this._advisorWoodHtml(a, d.config)}
       <div><div class="lbl">Dom potrzebuje</div><div class="v">${a.demand_24h_kwh != null ? num(a.demand_24h_kwh, 0) : "—"}<small>kWh / 24 h</small></div>
         <div class="s">${a.demand_kw != null ? `teraz ${num(a.demand_kw, 2)} kW` : ""}</div></div>
@@ -1403,7 +1408,11 @@ class SmartingHomeHeatingPanel extends HTMLElement {
     <div class="hint">Model domu: ${b.ua_w_k != null ? `<b>${num(b.ua_w_k, 0)} W/K</b> strat (R² ${b.r2 != null ? num(b.r2, 2) : "—"}, ${b.samples} h danych)`
       : `uczy się — ${b.samples || 0} z min. 24 godzin bez palenia${d.weather_entities && d.weather_entities.length ? "" : "; brak encji pogody w HA"}`}${
       b.ua_w_k == null && b.draw_w_k != null ? `; do liczenia drewna: pobór domu ok. <b>${num(b.draw_w_k, 0)} W/K</b> z rozładowania bufora (${num(b.draw_h, 0)} h danych)` : ""}.
-      ${a.forecast_hours ? `Prognoza: ${a.forecast_hours} h.` : ""}</div>`;
+      ${a.forecast_hours ? `Prognoza: ${a.forecast_hours} h.` : ""}</div>
+    <div class="hint"><b>Najmniej drewna:</b> rozpal, gdy ciepło w buforze się kończy, załaduj od razu pełny załadunek
+      i zostaw kocioł do wypalenia — pali wtedy pełną mocą i czysto, a całe ciepło przyjmuje pusty bufor. Dom grzeje się
+      potem z bufora aż do następnego rozpalenia. Drewno dokładane do ciepłego bufora dławi kocioł (wentylator zwalnia,
+      drewno się tli, więcej sadzy w wymienniku), a nadmiar ciepła kończy się zrzutem do domu.</div>`;
     html += `<div class="inline"><button class="btn sm primary" data-act="view" data-view="wood">⚖️ Wpisz zważone drewno</button></div>
       <div class="hint">Zważone załadunki — także dokładki w trakcie palenia — wpisujesz w zakładce <b>Drewno</b>.</div>`;
     return html;
@@ -2124,7 +2133,7 @@ class SmartingHomeHeatingPanel extends HTMLElement {
     const priceUnit = c.wood_price == null && c.wood_price_kg ? "kg" : (c.wood_price_unit || "mp");
     html += `<div class="card" style="margin-top:14px"><h3>Doradca i koszty</h3><div class="grid2">
       <label class="f">Encja pogody (prognoza godzinowa)${sel("weather_entity", weather, c.weather_entity)}</label>
-      ${field("light_lead_h", "Rozpalanie z wyprzedzeniem (h)", "zanim kocioł zacznie ładować bufor", c.light_lead_h, 'min="0" max="6" step="0.25"')}
+      ${field("light_lead_min", "Rozpal przed końcem ciepła (min)", "„Rozpal do” = „Ciepła do” minus tyle minut; pusty bufor przyjmie pełny załadunek, a dom przeczeka rozgrzewanie kotła", Math.round((c.light_lead_h ?? 0.25) * 60), 'min="0" max="360" step="5"')}
       ${field("burn_hours", "Czas palenia jednego załadunku (h)", "na tyle godzin ogrzewania domu liczy się pełny załadunek", c.burn_hours, 'min="1" max="12" step="0.5"')}
       ${field("boiler_kw", "Moc kotła (kW)", "przy pełnym paleniu (tabliczka albo pomiar) — nadwyżkę ponad to, co bierze dom, musi przyjąć bufor", c.boiler_kw, 'min="5" max="150" step="1"')}
       <label class="f">Rodzaj drewna${sel("wood_kind", WOOD_KINDS, c.wood_kind || "mixed")}<span class="h">ile waży metr drewna sezonowanego — z tego cena za kg</span></label>
@@ -2291,7 +2300,7 @@ class SmartingHomeHeatingPanel extends HTMLElement {
     const nums = ["buffer_l", "buffer_max_c", "buffer_min_c", "buffer_full_c", "dhw_l", "dhw_cold_c", "dhw_target_c",
       "room_target_c", "warn_c", "alarm_c", "tzb_c", "dump_top_c", "efficiency", "laddomat_on_c", "wood_kwh_per_kg", "wood_moisture_pct", "valve_run_s", "curve_slope", "curve_shift",
       "supply_min_c", "supply_max_c", "heating_limit_c", "room_gain", "room_hyst_k", "room_night_c", "night_from", "night_to",
-      "light_lead_h", "burn_hours", "boiler_kw", "wood_price", "dhw_on_diff_k", "dhw_off_diff_k", "dhw_hyst_k", "dhw_max_c",
+      "burn_hours", "boiler_kw", "wood_price", "dhw_on_diff_k", "dhw_off_diff_k", "dhw_hyst_k", "dhw_max_c",
       "dhw_win1_from", "dhw_win1_to", "dhw_win2_from", "dhw_win2_to", "fan_quiet_from", "fan_quiet_to", "flue_clean_c", "flue_rise_k", "flue_alarm_c", "buffer_first_c", "buffer_first_max_h"];
     const checks = ["enabled", "notify", "valve_invert", "safety_dump", "room_correction", "night_enabled", "advisor_notify", "dhw_dump",
       "dhw_fire_only", "fan_quiet", "lit_notify", "flue_clean_notify", "buffer_first"];
@@ -2312,6 +2321,7 @@ class SmartingHomeHeatingPanel extends HTMLElement {
       else if (el.name.startsWith("ent_")) { c.entities = c.entities || {}; c.entities[el.name.slice(4)] = el.value; }
       else if (el.name.startsWith("off_")) { c.offsets = c.offsets || {}; c.offsets[el.name.slice(4)] = el.value === "" ? 0 : parseFloat(el.value); }
       else if (el.name === "probe_top_h" || el.name === "probe_bottom_h") c[el.name] = el.value === "" ? null : parseFloat(el.value) / 100;
+      else if (el.name === "light_lead_min") c.light_lead_h = el.value === "" ? null : parseFloat(el.value) / 60;
       else if (el.name === "floors" || el.name === "room_floor") c[el.name] = parseInt(el.value, 10) || 0;
       else if (el.name === "fan_name") c.fan_name = el.value;
       else if (el.name.startsWith("floor_name_")) {

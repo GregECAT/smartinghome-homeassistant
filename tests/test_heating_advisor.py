@@ -96,6 +96,46 @@ def test_advise_model_basis_light_at_and_wood():
     assert unlimited["wood_kg"] == round((room + 5.0 * 4) / 3.2)
     firing = ha.advise(cfg, {**status, "boiler": {"firing": True}}, m, 0.0, 21.0, fc, None, per_kg=3.2)
     assert firing["light_at"] is None
+    assert firing["after_empty_at"] is None and not firing["light_now"]
+
+
+def test_light_just_before_the_heat_runs_out_by_default():
+    # bobrek 9.12.2026: "Ciepła do 08:33", "Rozpal do 07:37" (a 1.5 h lead, clamped to now) — the owner wants the
+    # lighting 10–15 min before the end: an almost empty buffer takes a full load burnt out in one go
+    assert hm.normalize({})["light_lead_h"] == 0.25
+    cfg = hm.normalize({"buffer_l": 1000, "burn_hours": 4})
+    m = ha.BuildingModel()
+    m.ua, m.base = 0.25, 0.0
+    status = {"buffer": hm.buffer_state(cfg, 60.0, 45.0), "dhw": hm.dhw_state(cfg, 45.0), "boiler": {"firing": False}}
+    fc = [(h * 3600.0, 1.0) for h in range(0, 100)]
+    adv = ha.advise(cfg, status, m, 0.0, 21.0, fc, None, per_kg=3.2)
+    assert adv["light_at"] == pytest.approx(adv["empty_at"] - 900)
+    assert not adv["light_now"]
+    # past the lighting time (1 kWh left at 5 kW: 12 min): "now", not a clock time that moves with every reading
+    low = {**status, "buffer": {"energy_kwh": 1.0, "space_kwh": 58.3, "capacity_kwh": 59.3}}
+    late = ha.advise(cfg, low, m, 0.0, 21.0, fc, None, per_kg=3.2)
+    assert late["empty_at"] == pytest.approx(720, abs=1)
+    assert late["light_now"] and late["light_at"] == 0.0
+
+
+def test_a_full_load_lasts_until_the_next_lighting():
+    cfg = hm.normalize({"buffer_l": 1000, "burn_hours": 4})
+    m = ha.BuildingModel()
+    m.ua, m.base = 0.25, 0.0                       # 5 kW at 21 °C inside, 1 °C outside
+    status = {"buffer": hm.buffer_state(cfg, 60.0, 45.0), "dhw": hm.dhw_state(cfg, 45.0), "boiler": {"firing": False}}
+    fc = [(h * 3600.0, 1.0) for h in range(0, 100)]
+    adv = ha.advise(cfg, status, m, 0.0, 21.0, fc, None, per_kg=3.2)
+    # the buffer's heat now and the whole load's, taken by the house from now on
+    heat = status["buffer"]["energy_kwh"] + adv["fill_kwh"]
+    assert adv["after_empty_at"] == pytest.approx(heat / 5.0 * 3600, rel=0.01)
+    assert adv["after_empty_at"] > adv["empty_at"]
+    assert adv["next_light_at"] == pytest.approx(adv["after_empty_at"] - 900)
+    # without a house model (the last hour's trend): the same from the measured discharge
+    trend = ha.advise(cfg, {**status, "runtime_h": 2.0, "discharge_kw": 5.0}, ha.BuildingModel(), 0.0, 21.0, fc, None,
+                      per_kg=3.2)
+    assert trend["basis"] == "trend"
+    assert trend["after_empty_at"] == pytest.approx((status["buffer"]["energy_kwh"] + trend["fill_kwh"]) / 5.0 * 3600,
+                                                     rel=0.01)
 
 
 def _bobrek(charge_kwh, firing=True, fire_left=None, boiler_kw=24):
@@ -152,12 +192,12 @@ def test_a_house_taking_the_boilers_whole_power_caps_nothing():
 def test_a_cold_house_without_a_fire_loads_for_the_lighting():
     adv = _bobrek(51.7, firing=False)
     assert adv["full_kg"] is None and adv["light_at"] is not None
-    # lit an hour before the buffer runs out: ~41 kWh of room + the house's 59 kWh over 4 h (the boiler's cap,
-    # 41 / 0.39 = 106 kWh, doesn't bind) → 28 kg
+    # lit 15 min before the buffer runs out (the default lead): ~52 kWh of room + the house's 59 kWh over 4 h (the
+    # boiler's cap, 52 / 0.39 = 134 kWh, doesn't bind) → 31 kg
     h = 0.587 * 25.0
-    room = 59.3 - 3 * 1.14 - h * 1.0
+    room = 59.3 - 3 * 1.14 - h * 0.25
     assert adv["wood_at"] == adv["light_at"]
-    assert adv["wood_kg"] == round((room + h * 4) / 3.54) == 28
+    assert adv["wood_kg"] == round((room + h * 4) / 3.54) == 31
 
 
 def test_boiler_power_setting():

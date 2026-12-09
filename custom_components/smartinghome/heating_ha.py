@@ -1100,10 +1100,13 @@ class HeatingManager:
         if self._advised_for is not None and abs(key - self._advised_for) <= 2:
             return
         self._advised_for = key
-        kg = a.get("wood_kg")
-        title = f"Rozpal w kotle do {_hhmm(light_at)}"
+        kg, after = a.get("wood_kg"), a.get("after_empty_at")
+        title = "Rozpal w kotle teraz" if a.get("light_now") else f"Rozpal w kotle do {_hhmm(light_at)}"
+        # a full load burnt out in one go, then the house on the buffer until the next fire (heating_advisor)
         message = f"Ciepła w buforze wystarczy do ok. {_hhmm(empty_at)}." + (
-            f" Załaduj ok. {kg:.0f} kg drewna — tyle przyjmie bufor i CWU razem z ogrzewaniem domu." if kg else "") + (
+            f" Załaduj od razu ok. {kg:.0f} kg drewna (tyle przyjmie bufor i CWU razem z ogrzewaniem domu) i zostaw "
+            f"kocioł do wypalenia — pali wtedy pełną mocą, a całe ciepło trafia do bufora." if kg else "") + (
+            f" Ciepła wystarczy potem do ok. {_hhmm(after)} — wtedy następne rozpalenie." if kg and after else "") + (
             "\n" + hc.wood_reminder(None, before_fire=True))
         self._log(f"Doradca: {title.lower()} (bufor do {_hhmm(empty_at)}" + (f", ~{kg:.0f} kg)" if kg else ")"), now)
         ncfg = await self._ncfg()

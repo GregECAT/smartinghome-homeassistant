@@ -17,7 +17,11 @@ then the advice falls back to the last hour's trend (heating_model.runtime_h).
 
 Forecast: the hourly outdoor forecast (HA weather entity) turned into hourly demand,
 taken out of the buffer's useful heat until it is empty → "bufor wystarczy do",
-minus the time a fresh fire needs to reach the buffer → "rozpal do".
+minus the lighting lead (settings, 15 min by default) → "rozpal do". Lighting late on purpose: an almost
+empty buffer takes a full load that burns out at the boiler's full power (hot, clean, every kWh into the
+tanks), then the house runs on the buffer until the next fire — fewer, fuller fires instead of wood added to
+a warm buffer, where the boiler throttles and smoulders (bobrek 9.12.2026). The house coasts the boiler's
+warm-up on its own mass. "after_empty_at": how long the heat lasts after that full load — the next lighting.
 
 Wood: room in the buffer up to its maximum (minus a 3 K margin), room in the hot
 water tank, plus what the house takes during the burn, divided by the heat one kg of
@@ -328,7 +332,8 @@ def advise(cfg: dict[str, Any], status: dict[str, Any], building: BuildingModel,
     buf = status.get("buffer") or {}
     dhw = status.get("dhw") or {}
     firing = bool((status.get("boiler") or {}).get("firing"))
-    out: dict[str, Any] = {"basis": None, "empty_at": None, "light_at": None, "demand_24h_kwh": None,
+    out: dict[str, Any] = {"basis": None, "empty_at": None, "light_at": None, "light_now": False,
+                           "after_empty_at": None, "next_light_at": None, "demand_24h_kwh": None,
                            "demand_kw": None, "wood_kg": None, "fill_kwh": None, "per_kg": round(per_kg, 2),
                            "building": building.status(), "firing": firing}
     if not buf:
@@ -349,8 +354,10 @@ def advise(cfg: dict[str, Any], status: dict[str, Any], building: BuildingModel,
         out["basis"] = "trend"
         out["empty_at"] = now + float(status["runtime_h"]) * 3600.0
         out["demand_kw"] = status.get("discharge_kw")
+    lead = float(cfg["light_lead_h"]) * 3600.0
     if out["empty_at"] is not None and not firing:
-        out["light_at"] = max(out["empty_at"] - cfg["light_lead_h"] * 3600.0, now)
+        out["light_at"] = max(out["empty_at"] - lead, now)
+        out["light_now"] = out["empty_at"] - lead <= now
 
     # wood: room in the tanks + the house's draw during the burn, capped by the boiler's power
     hours = float(cfg["burn_hours"])
@@ -417,6 +424,17 @@ def advise(cfg: dict[str, Any], status: dict[str, Any], building: BuildingModel,
         e = load_kwh(max(room_at(t_load), 0.0), h_load, hours, boiler_kw)
         out["fill_kwh"], out["wood_at"] = round(e, 1), t_load
         out["wood_kg"] = round(e / per_kg) if per_kg > 0 else None
+        # the cycle this load starts: lit before the heat runs out, so the house takes the buffer's heat and the
+        # load's alike — from now on, until both are gone (the next lighting)
+        if e > 0 and out["empty_at"] is not None:
+            if demand_24 is not None:
+                after, _ = depletion(energy + e, now, building, room_target, forecast, t_out_now)
+            else:
+                kw = float(out["demand_kw"] or 0.0)
+                after = now + (energy + e) / kw * 3600.0 if kw > 0 else None
+            if after is not None and after > out["empty_at"]:
+                out["after_empty_at"] = after
+                out["next_light_at"] = after - lead
     return out
 
 

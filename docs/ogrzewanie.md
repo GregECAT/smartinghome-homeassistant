@@ -470,8 +470,15 @@ jak dotąd. Stuknięcie w powiadomienie otwiera panel Ogrzewanie.
   w buforze to zużycie domu.
   Po ok. dobie danych przy różnej pogodzie integracja zna straty domu (W/K).
 - **Bufor wystarczy do / Rozpal do:** godzinowa prognoza temperatury z encji pogody → zapotrzebowanie
-  godzina po godzinie → moment wyczerpania ciepła użytecznego, minus czas rozpalania. Powiadomienie
-  „Rozpal w kotle do…” przychodzi 30 min wcześniej.
+  godzina po godzinie → moment wyczerpania ciepła użytecznego, minus „Rozpal przed końcem ciepła”
+  (Ustawienia → Doradca i koszty, domyślnie 15 min; do v1.118 — 1 h). Gdy ta chwila minęła, panel pisze
+  „Rozpal teraz”. Powiadomienie „Rozpal w kotle do…” przychodzi 30 min wcześniej.
+- **Pełny załadunek do wypalenia:** najmniej drewna idzie, gdy rozpalasz przy prawie pustym buforze, ładujesz
+  od razu pełny załadunek i zostawiasz kocioł do wypalenia — pali pełną mocą i czysto, a całe ciepło przyjmuje
+  bufor. Drewno dokładane do ciepłego bufora dławi kocioł (wentylator zwalnia, drewno się tli, więcej sadzy),
+  a nadmiar kończy się zrzutem ciepła do domu. Dom przeczeka rozgrzewanie kotła na własnej bezwładności.
+  Panel i powiadomienie pokazują, do której wystarczy ciepło po takim załadunku („→ ciepła do HH:MM”), czyli
+  kiedy wypada następne rozpalenie.
 - **Załaduj przy rozpaleniu X kg:** miejsce, jakie bufor (z marginesem 3 K) i CWU będą mieć w chwili rozpalenia,
   + to, co dom zużyje w czasie palenia (Ustawienia → „Czas palenia jednego załadunku”), podzielone przez ciepło
   z kilograma drewna (z ustawień: kWh/kg × sprawność albo z ważenia).

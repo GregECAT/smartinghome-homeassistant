@@ -232,7 +232,8 @@ DEFAULTS: dict[str, Any] = {
     "dhw_win2_to": 18,          # from == to → the window is off
     # advisor (phase 4)
     "weather_entity": "",
-    "light_lead_h": 1.0,        # from lighting to the buffer taking heat
+    "light_lead_h": 0.25,       # light this long before the useful heat runs out: an almost empty buffer takes a full
+                                # load burnt out at full power; the house coasts the boiler's warm-up on its own mass
     "burn_hours": 4.0,
     "boiler_kw": 25.0,          # the boiler's heat output at full fire — caps how much wood a warm buffer takes
     "advisor_notify": True,
@@ -553,7 +554,7 @@ def normalize(cfg: dict[str, Any] | None) -> dict[str, Any]:
     for k in ("dhw_win1_from", "dhw_win1_to", "dhw_win2_from", "dhw_win2_to"):
         out[k] = int(_num(raw.get(k), DEFAULTS[k], 0, 23))
     # advisor
-    out["light_lead_h"] = _num(raw.get("light_lead_h"), 1.0, 0.0, 6.0)
+    out["light_lead_h"] = _num(raw.get("light_lead_h"), DEFAULTS["light_lead_h"], 0.0, 6.0)
     out["burn_hours"] = _num(raw.get("burn_hours"), 4.0, 1.0, 12.0)
     out["boiler_kw"] = _num(raw.get("boiler_kw"), 25.0, 5.0, 150.0)
     out["advisor_notify"] = raw.get("advisor_notify", True) is not False
