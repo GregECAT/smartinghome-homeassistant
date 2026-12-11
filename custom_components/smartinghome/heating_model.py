@@ -277,6 +277,10 @@ MAX_SETBACKS = 4         # daytime setback periods of the house target
 PENDING_LOAD_S = 3 * 3600   # wood weighed before lighting waits this long for the fire the module recognises
 FULL_WEIGH_S = 3600         # a fire counts as fully weighed when its first entry came within this of its start
 LAST_FIRE_LOAD_S = 12 * 3600  # wood can still be booked to a fire this long after it ended
+RELIGHT_GAP_S = 3 * 3600       # a lighting that did not catch joins the fire lit again within this (its wood is there)
+FAILED_LIGHT_MAX_H = 1.0       # a lighting that did not catch: a "fire" this short …
+FAILED_LIGHT_BURN_S = 1200     # … with the flue at or over FLUE_FIRE_C for less than this …
+FAILED_LIGHT_RISE_K = 5.0      # … and the boiler water up by less than this
 
 # probes
 PROBE_FAULT_S = 120      # unavailable / invalid this long → probe fault
@@ -367,6 +371,22 @@ def wood_kwh_per_kg_at(kind: str, moisture_pct: float) -> float:
     return (lhv * (1.0 - w) - WATER_LATENT_MJ_KG * w) / 3.6
 STACKED_SOLID = 0.65
 WOOD_PRICE_UNITS = {"mp": "zł / mp (metr przestrzenny)", "m3": "zł / m³ (lity)", "kg": "zł / kg"}
+
+
+def failed_light(fire: dict[str, Any] | None) -> bool:
+    """An ended "fire" that was only a lighting which did not catch: under FAILED_LIGHT_MAX_H, the flue at or over
+    FLUE_FIRE_C for less than FAILED_LIGHT_BURN_S, the water barely up (bobrek 11.12.2026: the flue at 113–127 °C
+    for two minutes, the water +0.2 K, ended by the 15-minute cold-flue hold — with the 22 kg weighed into it).
+    Its wood never burned: it teaches nothing, and a fire lit again within RELIGHT_GAP_S takes it over. Only with
+    the flue sensor — the water alone never shows such an attempt."""
+    f = fire or {}
+    dur, flue_max = _f(f.get("duration_h")), _f(f.get("flue_max_c"))
+    if dur is None or flue_max is None or dur > FAILED_LIGHT_MAX_H:
+        return False
+    if float(f.get("flue_burn_s") or 0.0) >= FAILED_LIGHT_BURN_S:
+        return False
+    t0, t1 = _f(f.get("start_c")), _f(f.get("max_c"))
+    return t0 is None or t1 is None or t1 - t0 < FAILED_LIGHT_RISE_K
 
 
 def fully_weighed(fire: dict[str, Any] | None) -> bool:
@@ -1031,6 +1051,7 @@ class HeatingModel:
         if data.get("state") in STATE_LABELS:
             self.state = str(data["state"])
             self.state_since = _f(data.get("state_since"))
+        self._join_failed_light()       # a fire saved before the module joined relights (v1.120.2)
 
     # input
     def update(self, raw: dict[str, Any], now: float) -> None:
@@ -1197,6 +1218,7 @@ class HeatingModel:
                                   f"przypisane do palenia, które właśnie się zaczęło")
             self.pending_loads = []
             self._flue_win.clear()
+            self._join_failed_light()
         if self.session is None:
             stale = [p for p in self.pending_loads if now - p["ts"] > PENDING_LOAD_S]
             if stale:
@@ -1227,9 +1249,62 @@ class HeatingModel:
             per_kg = self.cfg["wood_kwh_per_kg"] * self.cfg["efficiency"]
             heat = s["heat_kwh"] if s["heat_kwh"] is not None else s.get("stored_kwh")
             s["wood_est_kg"] = round(heat / per_kg, 1) if heat and per_kg else None
+            if failed_light(s):
+                s["failed_light"] = True
+                self.notes.append(
+                    f"Rozpalenie nie chwyciło (spaliny ≥ {FLUE_FIRE_C:.0f} °C tylko "
+                    f"{round(float(s.get('flue_burn_s') or 0.0) / 60.0)} min) — jeśli rozpalisz ponownie w ciągu "
+                    f"{RELIGHT_GAP_S // 3600} h, będzie to to samo palenie"
+                    + (f", a zważone drewno ({s['wood_kg']:.1f} kg) zostanie przy nim" if s.get("wood_kg") else ""))
             self.sessions.append(s)
             self.sessions = self.sessions[-MAX_SESSIONS:]
             self.session = None
+
+    def _join_failed_light(self) -> None:
+        """The fire burning now follows a lighting that did not catch (failed_light) within RELIGHT_GAP_S: it is one
+        fire from the first attempt — the wood weighed into the attempt is still in the firebox. Without this the
+        relight was a new fire "without wood", and the attempt a fire of 22 kg at 0.2 kWh/kg that dragged the
+        learnt heat per kg to half (bobrek 11.12.2026: lit 16:07, out by 16:29, lit again 16:38). The parts add up
+        to the same energy balance: the house's draw of both, plus what the tanks gave the house between them."""
+        s = self.session
+        if s is None or not self.sessions:
+            return
+        f = self.sessions[-1]
+        start, end = _f(s.get("start")), _f(f.get("end"))
+        if start is None or end is None or not 0.0 <= start - end <= RELIGHT_GAP_S or not failed_light(f):
+            return
+        self.sessions.pop()
+        loads = [dict(x) for x in (f.get("loads") or [])]
+        if not loads and f.get("wood_kg"):              # a total booked before the entries were kept
+            loads = [{"ts": float(f.get("start") or end), "kg": float(f["wood_kg"])}]
+        loads = sorted(loads + list(s.get("loads") or []), key=lambda x: float(x.get("ts") or 0.0))
+        e_end, e_new = _f(f.get("stored_end_kwh")), _f(s.get("stored_start_kwh"))
+        gap_draw = max(e_end - e_new, 0.0) if e_end is not None and e_new is not None else 0.0
+        house = [float(x["house_kwh"]) for x in (f, s) if x.get("house_kwh") is not None]
+        s["start"], s["start_c"] = f["start"], f.get("start_c", s.get("start_c"))
+        if f.get("stored_start_kwh") is not None:
+            s["stored_start_kwh"] = f["stored_start_kwh"]
+        for k in ("max_c", "stored_max_kwh", "flue_max_c", "flue_peak_c"):
+            vals = [float(x[k]) for x in (f, s) if x.get(k) is not None]
+            if vals:
+                s[k] = max(vals)
+        s["overheat"] = bool(f.get("overheat") or s.get("overheat"))
+        for k in ("flue_burn_s", "flue_sum", "flue_hot_s", "house_gap_s"):
+            if f.get(k) is not None:
+                s[k] = round(float(f[k]) + float(s.get(k) or 0.0), 1)
+        if s.get("flue_burn_s"):
+            s["flue_avg_c"] = round(float(s.get("flue_sum") or 0.0) / float(s["flue_burn_s"]), 0)
+        if f.get("flue_hot_c") is not None:
+            s["flue_hot_c"] = f["flue_hot_c"]
+        if house:
+            s["house_kwh"] = round(sum(house) + gap_draw, 2)
+        if loads:
+            s["loads"] = loads
+            s["wood_kg"] = round(sum(float(x["kg"]) for x in loads), 1)
+        s["relit"] = [*(f.get("relit") or []), round(start, 1)]
+        self.notes.append(
+            "Ponowne rozpalenie po próbie, która nie chwyciła — to jedno palenie od pierwszej próby"
+            + (f"; zważone drewno ({s['wood_kg']:.1f} kg) zostaje przy nim" if s.get("wood_kg") else ""))
 
     def _flue_stats(self, s: dict[str, Any], flue: float, now: float) -> None:
         """The fire's flue figures, time-weighted (readings come every tick, and a gap is not counted):

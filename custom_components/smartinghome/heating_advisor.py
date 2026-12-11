@@ -39,7 +39,7 @@ from collections.abc import Callable
 from statistics import median
 from typing import Any
 
-from .heating_model import fully_weighed
+from .heating_model import failed_light, fully_weighed
 
 MAX_SAMPLES = 24 * 30          # hourly, 30 days
 MIN_SAMPLES = 24
@@ -310,8 +310,8 @@ def learned_kwh_per_kg(sessions: list[dict[str, Any]]) -> float | None:
     vals = []
     for s in reversed(sessions):
         kg = s.get("wood_kg")
-        if not kg or kg < 3 or not fully_weighed(s):
-            continue
+        if not kg or kg < 3 or not fully_weighed(s) or failed_light(s):
+            continue                # (a lighting that did not catch: its wood never burned)
         heat = s.get("heat_kwh")
         if heat is None:            # fires booked before v1.100: the highest charge + the house, as then
             heat = (s.get("stored_kwh") or 0.0) + (s.get("house_kwh") or 0.0)

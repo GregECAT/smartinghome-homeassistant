@@ -1536,7 +1536,7 @@ class SmartingHomeHeatingPanel extends HTMLElement {
     const weighed = (d.sessions || []).filter((x) => x.wood_kg).slice(-10).reverse();
     html += `<div class="card" style="margin-top:14px"><h3>📒 Zważone palenia</h3>${weighed.length
       ? `<table><tr><th>Palenie</th><th>Czas</th><th>Drewno</th><th>Ciepło</th>${price ? "<th>Koszt</th>" : ""}</tr>${weighed.map((x) => `<tr><td>${esc(fmtTime(x.start))}</td>
-          <td>${x.duration_h != null ? `${num(x.duration_h, 1)} h` : "—"}</td><td><b>${num(x.wood_kg, 1)} kg</b>${Array.isArray(x.loads) && x.loads.length > 1 ? ` <span class="muted">(${x.loads.length} wpisy)</span>` : ""}${fullyWeighed(x) ? "" : ` <span class="pill hot" title="pierwszy wpis później niż godzinę po rozpaleniu — wcześniejszych załadunków nie zważono">część palenia</span>`}</td>
+          <td>${x.duration_h != null ? `${num(x.duration_h, 1)} h` : "—"}</td><td><b>${num(x.wood_kg, 1)} kg</b>${Array.isArray(x.loads) && x.loads.length > 1 ? ` <span class="muted">(${x.loads.length} wpisy)</span>` : ""}${fullyWeighed(x) ? "" : ` <span class="pill hot" title="pierwszy wpis później niż godzinę po rozpaleniu — wcześniejszych załadunków nie zważono">część palenia</span>`}${x.failed_light ? ` <span class="pill" title="rozpalenie nie chwyciło — to drewno się nie spaliło i nie liczy się do nauki kWh/kg">nie chwyciło</span>` : ""}</td>
           <td>${x.heat_kwh != null ? `${num(x.heat_kwh, 0)} kWh` : x.stored_kwh != null ? `${num(x.stored_kwh, 0)} kWh w zbiornikach` : "—"}</td>${price ? `<td>${num(x.wood_kg * price, 0)} zł</td>` : ""}</tr>`).join("")}</table>`
       : `<div class="hint">Jeszcze żadnego. Pierwsze zważone palenie pojawi się tutaj.</div>`}</div>`;
     return html;
@@ -1920,7 +1920,9 @@ class SmartingHomeHeatingPanel extends HTMLElement {
         : x.flue_max_c != null ? `<span class="muted" title="z tego palenia zapisane jest tylko maksimum">maks. ${num(x.flue_max_c, 0)}°</span>` : "—";
       return `<tr${open ? ' class="open"' : ""}><td>${fmtTime(x.start)}</td><td>${open ? `trwa · ${fmtHours(x.duration_h)}` : fmtHours(x.duration_h)}</td>
         <td>${num(x.max_c, 0)} °C</td>${hasFlue ? `<td>${flueTd}</td>` : ""}<td>${wood}</td><td>${tanksTd}</td><td>${houseTd}</td><td>${totalTd}</td>
-        <td>${x.overheat ? "⚠ przegrzanie" : ""}</td></tr>`;
+        <td>${[x.overheat ? "⚠ przegrzanie" : "",
+          x.failed_light ? `<span class="muted" title="spaliny ponad 100 °C tylko przez chwilę — drewno się nie rozpaliło">nie chwyciło</span>` : "",
+          Array.isArray(x.relit) && x.relit.length ? `<span class="muted" title="rozpalone ponownie o ${x.relit.map((t) => fmtTime(t)).join(", ")} po próbie, która nie chwyciła — jedno palenie">ponowne rozpalenie</span>` : ""].filter(Boolean).join(" · ")}</td></tr>`;
     };
     const rows = [];
     if (st.session) rows.push(row(st.session, true));
