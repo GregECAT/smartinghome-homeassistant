@@ -94,6 +94,7 @@ const outletC = (probes, cfg) => {
 // all of a fire's wood was weighed (the same rule as heating_model.fully_weighed): the first entry weighed before
 // lighting, booked after the fire, or within an hour of its start — a later first entry is only a reload
 const fullyWeighed = (f) => {
+  if (f && f.missed_loads) return false;      // far more heat than its booked wood can give: a reload not weighed
   const loads = (f && Array.isArray(f.loads)) ? f.loads : [];
   if (!loads.length) return !!(f && f.wood_kg);
   const first = loads[0];
@@ -1369,7 +1370,7 @@ class SmartingHomeHeatingPanel extends HTMLElement {
    *  for the next lighting. Both capped by the boiler's power (a warm buffer takes only what the boiler gives
    *  above the house's draw). */
   _advisorWoodHtml(a, c) {
-    const perKg = `${num(a.per_kg, 2)} kWh/kg${a.learned_per_kg ? " (z ważenia)" : " (z ustawień)"}`;
+    const perKg = `${num(a.per_kg, 2)} kWh/kg${a.learned_used ? " (z ważenia)" : " (z ustawień)"}`;
     const boiler = a.boiler_kw ? ` · kocioł ${num(a.boiler_kw, 0)} kW` : "";
     if (a.firing) {
       const v = a.wood_kg == null ? "—" : a.wood_kg > 0 ? `max ${num(a.wood_kg, 0)}<small>kg</small>` : "nie dokładaj";
@@ -1465,6 +1466,10 @@ class SmartingHomeHeatingPanel extends HTMLElement {
       if (loadsOf(fire).length && !fullyWeighed(fire)) {
         state += `<div style="color:#f7b731;margin-top:6px">⚠ Palenie trwa od ${hhmm(fire.start)}, a pierwszy wpis jest z ${hhmm(loadsOf(fire)[0].ts)} — wcześniejszych załadunków nie zważono.
           Te kilogramy liczą się do kosztu, ale z tego palenia moduł nie uczy się zużycia domu. Pełne ważenie zacznij przy następnym rozpaleniu: zważ pierwszy załadunek i wybierz „Rozpalam teraz”.</div>`;
+      } else if (fire.unweighed_kwh != null && fire.wood_kg) {
+        // more heat than the booked wood can give (hm.unweighed_kwh): a reload most likely went in unweighed
+        state += `<div style="color:#f7b731;margin-top:6px">⚖️ To palenie dało już ok. ${num(fire.heat_kwh, 0)} kWh, a wpisane ${num(fire.wood_kg, 1)} kg daje ok. ${num(fire.heat_kwh - fire.unweighed_kwh, 0)} kWh.
+          Dokładałeś bez ważenia? Wpisz dokładkę poniżej — choćby na oko, tyle ile zwykle. Inaczej z tego palenia moduł nie nauczy się, ile ciepła bierze dom.</div>`;
       }
     } else if (pending.length) {
       state = `⏳ <b>Czeka na rozpalenie: ${num(w.pending_kg, 1)} kg</b> — trafi do palenia, które moduł rozpozna w ciągu ${w.pending_hold_h || 3} h`;
@@ -1536,7 +1541,7 @@ class SmartingHomeHeatingPanel extends HTMLElement {
     const weighed = (d.sessions || []).filter((x) => x.wood_kg).slice(-10).reverse();
     html += `<div class="card" style="margin-top:14px"><h3>📒 Zważone palenia</h3>${weighed.length
       ? `<table><tr><th>Palenie</th><th>Czas</th><th>Drewno</th><th>Ciepło</th>${price ? "<th>Koszt</th>" : ""}</tr>${weighed.map((x) => `<tr><td>${esc(fmtTime(x.start))}</td>
-          <td>${x.duration_h != null ? `${num(x.duration_h, 1)} h` : "—"}</td><td><b>${num(x.wood_kg, 1)} kg</b>${Array.isArray(x.loads) && x.loads.length > 1 ? ` <span class="muted">(${x.loads.length} wpisy)</span>` : ""}${fullyWeighed(x) ? "" : ` <span class="pill hot" title="pierwszy wpis później niż godzinę po rozpaleniu — wcześniejszych załadunków nie zważono">część palenia</span>`}${x.failed_light ? ` <span class="pill" title="rozpalenie nie chwyciło — to drewno się nie spaliło i nie liczy się do nauki kWh/kg">nie chwyciło</span>` : ""}</td>
+          <td>${x.duration_h != null ? `${num(x.duration_h, 1)} h` : "—"}</td><td><b>${num(x.wood_kg, 1)} kg</b>${Array.isArray(x.loads) && x.loads.length > 1 ? ` <span class="muted">(${x.loads.length} wpisy)</span>` : ""}${fullyWeighed(x) ? "" : ` <span class="pill hot" title="${x.missed_loads ? "palenie dało znacznie więcej ciepła, niż daje wpisane drewno — pewnie nie wszystkie dokładki zważone" : "pierwszy wpis później niż godzinę po rozpaleniu — wcześniejszych załadunków nie zważono"}">część palenia</span>`}${x.failed_light ? ` <span class="pill" title="rozpalenie nie chwyciło — to drewno się nie spaliło i nie liczy się do nauki kWh/kg">nie chwyciło</span>` : ""}</td>
           <td>${x.heat_kwh != null ? `${num(x.heat_kwh, 0)} kWh` : x.stored_kwh != null ? `${num(x.stored_kwh, 0)} kWh w zbiornikach` : "—"}</td>${price ? `<td>${num(x.wood_kg * price, 0)} zł</td>` : ""}</tr>`).join("")}</table>`
       : `<div class="hint">Jeszcze żadnego. Pierwsze zważone palenie pojawi się tutaj.</div>`}</div>`;
     return html;

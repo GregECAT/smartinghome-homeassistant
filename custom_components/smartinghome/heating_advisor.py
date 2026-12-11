@@ -58,7 +58,12 @@ DRAW_MIN_DT_K = 5.0
 # no hours without a fire (bobrek fires ~20 h a day). Takes precedence over the discharge ratio above.
 CYCLE_MIN_H, CYCLE_MAX_H = 3.0, 72.0
 CYCLE_MIN_KG = 3.0
-CYCLE_KEEP, CYCLE_MEDIAN_N = 20, 5
+CYCLE_KEEP, CYCLE_MEDIAN_N = 20, 7
+# a cycle far off the others is left out of the house's draw: too little wood for the hours (a reload not weighed —
+# bobrek 7–9.12.2026: 260–330 W/K against 650–700, which put the house's share of the next fires at half) or too
+# much (wood left for the next fire). Kept in the list all the same: if the house really changed, the median moves.
+CYCLE_BAND = (0.6, 1.67)
+CYCLE_REF_MIN = 3
 
 
 class BuildingModel:
@@ -139,15 +144,28 @@ class BuildingModel:
         if dt_k < DRAW_MIN_DT_K or kwh <= 0:
             return None
         kw = kwh / hours
+        ref = self.cycle_ua()
         self.cycles.append({"ts": float(new["start"]), "kw": round(kw, 3), "dt": round(dt_k, 2), "h": round(hours, 2),
                             "kg": round(kg, 1)})
         self.cycles = self.cycles[-CYCLE_KEEP:]
-        return (f"Zważone palenie: {kg:.1f} kg wystarczyło na {hours:.1f} h — dom brał średnio {kw:.2f} kW "
+        line = (f"Zważone palenie: {kg:.1f} kg wystarczyło na {hours:.1f} h — dom brał średnio {kw:.2f} kW "
                 f"przy {dt_k:.1f} K różnicy dom − zewnątrz ({kw / dt_k * 1000:.0f} W/K)")
+        lo, hi = CYCLE_BAND
+        if ref is not None and len(self.cycles) > CYCLE_REF_MIN and not lo * ref <= kw / dt_k <= hi * ref:
+            why = ("za mało drewna jak na tyle godzin — pewnie nie wszystkie dokładki zważone" if kw / dt_k < lo * ref
+                   else "więcej drewna niż zwykle — część mogła zostać na następne palenie")
+            line += f" — odstaje od pozostałych (~{ref * 1000:.0f} W/K): {why}; do zużycia domu go nie liczę"
+        return line
 
     def cycle_ua(self) -> float | None:
+        """The median W/K of the last CYCLE_MEDIAN_N weighed cycles, without those off CYCLE_BAND of their median."""
         vals = [c["kw"] / c["dt"] for c in self.cycles[-CYCLE_MEDIAN_N:] if c.get("dt")]
-        return _clamp(median(vals), UA_MIN_KW_K, UA_MAX_KW_K) if vals else None
+        if not vals:
+            return None
+        if len(vals) >= CYCLE_REF_MIN:
+            mid, (lo, hi) = median(vals), CYCLE_BAND
+            vals = [v for v in vals if lo * mid <= v <= hi * mid] or vals
+        return _clamp(median(vals), UA_MIN_KW_K, UA_MAX_KW_K)
 
     def demand_basis(self) -> str | None:
         """What the house's demand comes from: "model" (fitted hours without a fire), "history" (weighed fires)."""

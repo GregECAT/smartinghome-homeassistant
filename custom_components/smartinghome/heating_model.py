@@ -281,6 +281,7 @@ RELIGHT_GAP_S = 3 * 3600       # a lighting that did not catch joins the fire li
 FAILED_LIGHT_MAX_H = 1.0       # a lighting that did not catch: a "fire" this short …
 FAILED_LIGHT_BURN_S = 1200     # … with the flue at or over FLUE_FIRE_C for less than this …
 FAILED_LIGHT_RISE_K = 5.0      # … and the boiler water up by less than this
+MISSED_LOADS_RATIO = 1.25      # a fire that gave this much more heat than its booked wood can: a reload not weighed
 
 # probes
 PROBE_FAULT_S = 120      # unavailable / invalid this long → probe fault
@@ -394,7 +395,10 @@ def fully_weighed(fire: dict[str, Any] | None) -> bool:
     fire to the whole fire ("last"), or came within FULL_WEIGH_S of the fire's start. A first entry later into a
     burning fire is a reload into a fire whose earlier loads nobody weighed (bobrek 25.11.2026: 5.5 kg at 13:47
     into a fire from 07:52) — its kg are real, but they are not the fire's wood: such a fire teaches nothing
-    (the house's draw, the heat per kg), and its cost takes the larger of the weighed kg and the estimate."""
+    (the house's draw, the heat per kg), and its cost takes the larger of the weighed kg and the estimate.
+    Nor is a fire that gave far more heat than its booked wood can (missed_loads, unweighed_kwh)."""
+    if (fire or {}).get("missed_loads"):
+        return False
     loads = (fire or {}).get("loads") or []
     if not loads:                       # a total booked before the entries were kept counts as before
         return bool(_f((fire or {}).get("wood_kg")))
@@ -809,6 +813,19 @@ def floors_state(cfg: dict[str, Any], temps: list[float | None], hums: list[floa
     else:
         mean = sum(t for t, _ in known) / len(known)
     return out, round(mean, 1)
+
+
+def unweighed_kwh(fire: dict[str, Any] | None, per_kg: float | None) -> float | None:
+    """The heat a weighed fire gave beyond what its booked wood can give (kg × per_kg from the settings) — once it is
+    over MISSED_LOADS_RATIO × that: a reload went in unweighed (bobrek 8.12.2026: the last entry at 14:27, the fire
+    burned on until 04:38 — 44 kg for a day that took ~100, booked as fully weighed, and its cycle put the house's
+    draw at half for two days). None when it is within reach, unknown, or the fire isn't weighed from the start."""
+    f = fire or {}
+    kg, heat = _f(f.get("wood_kg")), _f(f.get("heat_kwh"))
+    if not kg or kg < 3 or heat is None or not per_kg or per_kg <= 0 or not fully_weighed(f):
+        return None
+    can = kg * per_kg
+    return round(heat - can, 1) if heat > MISSED_LOADS_RATIO * can else None
 
 
 def session_heat(s: dict[str, Any], energy_now: float | None) -> float | None:
@@ -1249,6 +1266,14 @@ class HeatingModel:
             per_kg = self.cfg["wood_kwh_per_kg"] * self.cfg["efficiency"]
             heat = s["heat_kwh"] if s["heat_kwh"] is not None else s.get("stored_kwh")
             s["wood_est_kg"] = round(heat / per_kg, 1) if heat and per_kg else None
+            s.pop("unweighed_kwh", None)
+            extra = unweighed_kwh(s, per_kg)
+            if extra is not None:
+                s["missed_loads"] = True
+                self.notes.append(
+                    f"Palenie dało ok. {s['heat_kwh']:.0f} kWh, a wpisane drewno ({s['wood_kg']:.1f} kg) daje ok. "
+                    f"{s['wood_kg'] * per_kg:.0f} kWh — pewnie nie wszystkie dokładki zważone; z tego palenia moduł "
+                    f"nie uczy się zużycia domu, a koszt liczy z oszacowania (~{s['wood_est_kg']:.0f} kg)")
             if failed_light(s):
                 s["failed_light"] = True
                 self.notes.append(

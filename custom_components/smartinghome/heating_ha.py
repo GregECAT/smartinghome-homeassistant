@@ -423,11 +423,25 @@ class HeatingManager:
             self.building.cycle_add(None if t_house is None or t_out is None else t_house - t_out, dt)
 
             status = self.model.status(now)
+            # the heat per kg learnt from the weighed fires counts only while the house's draw is known apart from
+            # the wood (the fitted hours, the buffer's discharge): with the draw from the weighed fires themselves
+            # (basis "history") the cycles assume the settings' kWh/kg, and the learnt figure only says how a fire
+            # was weighed against the last ones (bobrek 9–10.12.2026: 1.6–1.75 after days with reloads not weighed)
             learned = adv.learned_kwh_per_kg(self.model.sessions)
-            per_kg = learned or cfg["wood_kwh_per_kg"] * cfg["efficiency"]
-            if learned and status.get("buffer"):
+            cfg_per_kg = cfg["wood_kwh_per_kg"] * cfg["efficiency"]
+            use_learned = learned if learned and self.building.demand_basis() != "history" else None
+            per_kg = use_learned or cfg_per_kg
+            if use_learned and status.get("buffer"):
                 buf = status["buffer"]
-                buf["kwh_per_kg"], buf["wood_max_kg"] = learned, round(buf["space_kwh"] / learned, 1)
+                buf["kwh_per_kg"], buf["wood_max_kg"] = use_learned, round(buf["space_kwh"] / use_learned, 1)
+            # the fire burning now gave more than its booked wood can: a reload most likely went in unweighed
+            extra = hm.unweighed_kwh(status.get("session"), cfg_per_kg)
+            if self.model.session is not None:
+                if extra is None:
+                    self.model.session.pop("unweighed_kwh", None)
+                else:
+                    self.model.session["unweighed_kwh"] = extra
+            await self._unweighed_notify(status.get("session"), extra, cfg_per_kg, now)
             # what the weighed wood of the fire burning now will still give: kg × kWh/kg − what it has given so far
             fire_left = None
             fs = status.get("session")
@@ -442,6 +456,7 @@ class HeatingManager:
                     self.advice = adv.advise(cfg, status, self.building, now, self._target_at, self.forecast,
                                              t_out, per_kg, fire_left)
                     self.advice["learned_per_kg"] = learned
+                    self.advice["learned_used"] = use_learned is not None
                     self.advice["forecast_hours"] = len(self.forecast)
                     self._advice_ts = now
             else:
@@ -1085,6 +1100,32 @@ class HeatingManager:
         ncfg = await self._ncfg()
         if ncfg.get("enabled") and self.cfg.get("notify", True) is not False:
             await self._deliver(ncfg, key="heating_reload", level="info", title=title, message=message)
+
+    async def _unweighed_notify(self, fire: dict[str, Any] | None, extra: float | None, per_kg: float,
+                                now: float) -> None:
+        """The fire burning now has given more heat than the wood booked to it can (hm.unweighed_kwh): ask whether a
+        reload went in unweighed. Once per fire and booked weight (a new entry re-arms it); at night only the log."""
+        live = self.model.session
+        if not fire or extra is None or live is None:
+            return
+        kg = round(float(fire.get("wood_kg") or 0.0), 1)
+        if live.get("unweighed_said_kg") == kg:          # kept with the fire: a restart doesn't ask again
+            return
+        live["unweighed_said_kg"] = kg
+        heat = float(fire["heat_kwh"])
+        title = "Dokładałeś drewna bez ważenia?"
+        message = (f"Palenie od {_hhmm(fire['start'])} dało już ok. {heat:.0f} kWh, a wpisane {hc._kg(kg)} kg daje "
+                   f"ok. {kg * per_kg:.0f} kWh. Jeśli była dokładka, wpisz ją w panelu Ogrzewanie („Dodaj do "
+                   "bieżącego palenia”) — choćby na oko, tyle ile zwykle. Inaczej z tego palenia moduł nie nauczy "
+                   "się, ile ciepła bierze dom.")
+        self._log(f"⚖️ Palenie dało {heat:.0f} kWh, a wpisane drewno ({hc._kg(kg)} kg) ok. {kg * per_kg:.0f} kWh "
+                  "— czy była dokładka bez ważenia?", now)
+        local = dt_util.as_local(dt_util.utc_from_timestamp(now))
+        if hc.night_now(self.cfg, local.hour + local.minute / 60.0):
+            return
+        ncfg = await self._ncfg()
+        if ncfg.get("enabled") and self.cfg.get("notify", True) is not False:
+            await self._deliver(ncfg, key="heating_unweighed", level="info", title=title, message=message, icon="⚖️")
 
     async def _advisor_notify(self, now: float) -> None:
         a = self.advice
