@@ -2,6 +2,7 @@
   "domain": "smartinghome",
   "name": "Smarting HOME — Energy Management",
   "after_dependencies": [
+    "energy",
     "lovelace",
     "recorder"
   ],
