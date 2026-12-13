@@ -19,7 +19,6 @@ from homeassistant.helpers import entity_registry as er
 
 from . import grid_limits
 from .const import (
-    DEFAULT_GOODWE_DEVICE_ID,
     DEFAULT_BATTERY_CHARGE_CURRENT_MAX,
     DEFAULT_BATTERY_CHARGE_CURRENT_BLOCK,
     DEFAULT_EXPORT_LIMIT,
@@ -103,7 +102,7 @@ class EnergyManager:
     def __init__(
         self,
         hass: HomeAssistant,
-        device_id: str = DEFAULT_GOODWE_DEVICE_ID,
+        device_id: str = "",
         strategy: HEMSStrategy = HEMSStrategy.BALANCED,
         inverter_brand: str = INVERTER_BRAND_GOODWE,
     ) -> None:
@@ -112,6 +111,7 @@ class EnergyManager:
         self._device_id = device_id
         self._strategy = strategy
         self._inverter_brand = inverter_brand
+        self.has_battery = True
         self._current_mode = HEMSMode.AUTO
         self._voltage_cascade_active = False
         self._surplus_cascade_active = False
@@ -541,14 +541,15 @@ class EnergyManager:
 
         if max_voltage > VOLTAGE_THRESHOLD_CRITICAL:
             # Tier 3: > 254V → Restore battery charging
-            await self._enable_charging()
+            if self.has_battery:
+                await self._enable_charging()
             await self._cascade_boiler(True)
             await self._switch_on(SWITCH_AC)
             self._voltage_cascade_active = True
             actions["cascade_active"] = True
-            actions["actions"] = [
-                "boiler_on", "ac_on", "battery_charging_restored"
-            ]
+            actions["actions"] = ["boiler_on", "ac_on"]
+            if self.has_battery:
+                actions["actions"].append("battery_charging_restored")
             _LOGGER.warning(
                 "Voltage cascade T3: %.1fV — All loads ON + charging restored",
                 max_voltage,
@@ -1134,8 +1135,8 @@ class EnergyManager:
     def _goodwe_device_id(self) -> str:
         """Device ID of the GoodWe inverter (for goodwe.set_parameter).
 
-        The configured ID defaults to a constant from another install; prefer the
-        device that actually owns the GoodWe control entities.
+        Found by the GoodWe control entities; the configured ID is usually empty
+        (until v1.120.3 it defaulted to a device of another install).
         """
         registry = er.async_get(self.hass)
         for entity_id in self._goodwe_entity_ids("select") + self._goodwe_entity_ids("number"):

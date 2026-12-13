@@ -41,7 +41,7 @@ from .strategy_controller import StrategyController
 from .energy_manager import EnergyManager
 from .schedule_manager import ScheduleManager
 from .wind_calendar import WindCalendar
-from .const import AutopilotStrategy as AutopilotStrategy, CONF_DEVICE_ID, DEFAULT_GOODWE_DEVICE_ID, CONF_INVERTER_BRAND, INVERTER_BRAND_GOODWE, is_grid_only
+from .const import AutopilotStrategy as AutopilotStrategy, CONF_DEVICE_ID, CONF_INVERTER_BRAND, INVERTER_BRAND_GOODWE, has_battery, is_grid_only
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -229,7 +229,7 @@ async def async_setup_entry(
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     # Create Strategy Controller for autonomous HEMS
-    device_id_for_ems = entry.data.get(CONF_DEVICE_ID, "") or entry.data.get("device_id", DEFAULT_GOODWE_DEVICE_ID)
+    device_id_for_ems = entry.data.get(CONF_DEVICE_ID, "")
     inverter_brand = entry.data.get(CONF_INVERTER_BRAND, INVERTER_BRAND_GOODWE)
     energy_mgr = EnergyManager(hass, device_id_for_ems, inverter_brand=inverter_brand)
     strategy_ctrl = StrategyController(hass, energy_mgr)
@@ -237,6 +237,7 @@ async def async_setup_entry(
     # also when restored from settings or set by the schedule
     strategy_ctrl.set_feature_check(license_mgr.has_feature)
     strategy_ctrl.set_inverter_brand(inverter_brand)
+    strategy_ctrl.set_has_battery(has_battery(entry.data))
     strategy_ctrl.set_forecasters(coordinator.pv_forecaster, coordinator.load_forecaster)
     # Connection export limit / OSD priority before anything can write to the inverter
     await strategy_ctrl.refresh_grid_config(force=True)
@@ -246,10 +247,12 @@ async def async_setup_entry(
         # but is never ticked — nothing ever writes to an inverter.
         coordinator.set_strategy_controller(strategy_ctrl)
 
-    # Persist inverter_brand to settings.json for panel.js image detection
+    # For panel.js: image of the inverter, battery views hidden without a battery
     try:
         from .settings_io import write_async
-        await write_async(hass, {"inverter_brand": inverter_brand})
+        await write_async(hass, {
+            "inverter_brand": inverter_brand, "has_battery": has_battery(entry.data),
+        })
     except Exception:
         pass
 

@@ -50,6 +50,7 @@ CONF_MODBUS_SLAVE: Final = "modbus_slave"
 CONF_UPDATE_INTERVAL: Final = "update_interval"
 CONF_SENSOR_MAP: Final = "sensor_map"
 CONF_INVERTER_BRAND: Final = "inverter_brand"
+CONF_HAS_BATTERY: Final = "has_battery"
 CONF_ECOWITT_ENABLED: Final = "ecowitt_enabled"
 
 # License mode values
@@ -72,6 +73,11 @@ READ_ONLY_INVERTER_BRANDS: Final = frozenset({INVERTER_BRAND_DEYE, INVERTER_BRAN
 def is_grid_only(data) -> bool:
     """Config entry without an inverter (meter-only installation)."""
     return (data or {}).get(CONF_INVERTER_BRAND) == INVERTER_BRAND_NONE
+
+
+def has_battery(data) -> bool:
+    """Config entry with a battery — entries from before the question (v1.121) have one."""
+    return not is_grid_only(data) and bool((data or {}).get(CONF_HAS_BATTERY, True))
 
 # =============================================================================
 # Sensor Mapping — universal entity configuration (35 sensors)
@@ -624,7 +630,6 @@ DEFAULT_ECOWITT_SENSOR_MAP: Final = {
 # Defaults
 # =============================================================================
 DEFAULT_UPDATE_INTERVAL: Final = 30  # seconds
-DEFAULT_MODBUS_PORT: Final = "/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_BG02YUXJ-if00-port0"
 DEFAULT_MODBUS_SLAVE: Final = 247
 DEFAULT_MODBUS_BAUDRATE: Final = 9600
 DEFAULT_EXPORT_LIMIT: Final = 16000  # Watts
@@ -1350,9 +1355,6 @@ SWITCH_BOILER: Final = "switch.bojler_3800"
 SWITCH_AC: Final = "switch.klimatyzacja_socket_1"
 SWITCH_SOCKET2: Final = "switch.drugie_gniazdko"
 SWITCH_FLOOD_PUMP: Final = "switch.pompa_zalania_socket_1"
-
-# GoodWe device ID (default)
-DEFAULT_GOODWE_DEVICE_ID: Final = "02592f41265ac022d0c8b8aa99728b3e"
 
 # =============================================================================
 # Services

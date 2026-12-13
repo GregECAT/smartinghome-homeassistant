@@ -382,7 +382,8 @@ class AlertEngine:
         return Alert(
             id="INV_OFFLINE", level="critical", source="Falownik", hold_s=600,
             title="Brak łączności z falownikiem",
-            message="Od 10 min brak danych z falownika — HEMS nie może sterować baterią.",
+            message="Od 10 min brak danych z falownika" + (
+                " — HEMS nie może sterować baterią." if ctx.get("has_battery", True) else "."),
             action="Sprawdź zasilanie i sieć falownika (LAN/Wi-Fi). Watchdog próbuje przeładować integrację.",
             causes=["Falownik bez zasilania", "Brak sieci LAN/Wi-Fi", "Zawieszona integracja GoodWe"],
             resolved_text="Łączność z falownikiem przywrócona",

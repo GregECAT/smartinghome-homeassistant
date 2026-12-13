@@ -34,7 +34,6 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 
 from .const import (
-    DEFAULT_GOODWE_DEVICE_ID,
     DEFAULT_DOD_ON_GRID,
     INVERTER_BRAND_GOODWE,
     INVERTER_BRAND_DEYE,
@@ -128,7 +127,7 @@ class InverterAgent:
         self,
         hass: HomeAssistant,
         energy_manager: EnergyManager,
-        device_id: str = DEFAULT_GOODWE_DEVICE_ID,
+        device_id: str = "",
         inverter_brand: str = INVERTER_BRAND_GOODWE,
         dry_run: bool = False,
     ) -> None:

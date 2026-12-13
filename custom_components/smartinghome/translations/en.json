@@ -24,9 +24,10 @@
       },
       "inverter": {
         "title": "Konfiguracja falownika",
-        "description": "Skonfiguruj połączenie z falownikiem.",
+        "description": "Skonfiguruj połączenie z falownikiem. ID urządzenia zostaw puste — falownik GoodWe zostanie znaleziony sam; wpisz je tylko, gdy masz ich kilka. Odznacz magazyn energii, jeśli instalacja go nie ma.",
         "data": {
-          "device_id": "ID urządzenia",
+          "has_battery": "Instalacja ma magazyn energii (akumulator)",
+          "device_id": "ID urządzenia (opcjonalnie)",
           "modbus_enabled": "Włącz Modbus RS485",
           "modbus_port": "Port szeregowy Modbus",
           "modbus_slave": "Adres slave Modbus"
@@ -144,6 +145,14 @@
         "description": "Uwaga! Po potwierdzeniu:\n• Licencja PRO zostanie usunięta\n• Integracja przejdzie na plan FREE\n• Funkcje PRO (AI, strategia pogodowa, alerty SMS/e-mail, raporty) zostaną wyłączone — funkcje, które instalacja miała w FREE przed wersją 1.71, zostają\n\nAby ponownie aktywować PRO, wpisz klucz w opcjach.",
         "data": {
           "confirm_downgrade": "✅ Tak, chcę przejść na plan FREE"
+        }
+      },
+      "inverter_brand": {
+        "title": "🔌 Inverter Brand",
+        "description": "Change your inverter brand. Empty sensor mappings will be updated with new defaults.",
+        "data": {
+          "inverter_brand": "Inverter Brand",
+          "has_battery": "The installation has a battery"
         }
       }
     }

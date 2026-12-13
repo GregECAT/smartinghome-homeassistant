@@ -162,7 +162,8 @@ class AutopilotEngine:
         current_hour = now.hour
 
         # Extract current data
-        soc = float(current_data.get("battery_soc") or 50)
+        has_battery = current_data.get("has_battery", True)
+        soc = float(current_data.get("battery_soc") or 50) if has_battery else 0.0
         pv_forecast = float(current_data.get("forecast_today") or 0)
         rce_price = float(current_data.get("rce_price") or 250)  # PLN/MWh
         load_now = float(current_data.get("load") or 500)
@@ -224,7 +225,9 @@ class AutopilotEngine:
                 baseline_cost += (abs(surplus) / 1000) * g13_price  # import cost
 
             # Apply strategy logic
-            if strategy == AutopilotStrategy.MAX_SELF_CONSUMPTION:
+            if not has_battery:
+                self._apply_no_battery(ha, surplus, g13_price, rce_sell)
+            elif strategy == AutopilotStrategy.MAX_SELF_CONSUMPTION:
                 ha = self._apply_max_self_consumption(
                     ha, surplus, running_soc, bat_cap_kwh,
                     max_charge_rate, max_discharge_rate, g13_price, rce_sell,
@@ -256,7 +259,7 @@ class AutopilotEngine:
                 )
                 ha.reason = "AI decyduje w czasie rzeczywistym"
 
-            running_soc = max(5, min(100, ha.soc_end))
+            running_soc = max(5, min(100, ha.soc_end)) if has_battery else 0.0
             total_cost += ha.cost
             total_revenue += ha.revenue
             total_savings += ha.savings
@@ -311,6 +314,20 @@ class AutopilotEngine:
     # =========================================================================
     # Strategy implementations
     # =========================================================================
+
+    @staticmethod
+    def _apply_no_battery(
+        ha: HourlyAction, surplus: float, g13_price: float, rce_sell: float,
+    ) -> None:
+        """PV only: the house takes what it needs, the rest goes to the grid."""
+        ha.grid_delta = -surplus
+        ha.savings = min(ha.estimated_pv, ha.estimated_load) / 1000 * g13_price
+        if surplus > 0:
+            ha.revenue = surplus / 1000 * rce_sell
+            ha.reason = "Nadwyżka PV → sieć"
+        else:
+            ha.cost = -surplus / 1000 * g13_price
+            ha.reason = "Niedobór → pobór z sieci"
 
     def _apply_max_self_consumption(
         self, ha: HourlyAction, surplus: float, soc: float,
@@ -683,6 +700,13 @@ def _render_night_charging_logic(data: dict[str, Any], bat_cap_kwh: float) -> st
     return chr(10).join(lines)
 
 
+# Goes into AI prompts of installations without a battery
+NO_BATTERY_PROMPT = (
+    "- NO BATTERY: PV only. Ignore every rule about a battery, SOC or arbitrage, and never "
+    "recommend charging or discharging. What helps here: running loads on the PV surplus."
+)
+
+
 def build_autopilot_ai_prompt(
     strategy: AutopilotStrategy,
     current_data: dict[str, Any],
@@ -701,15 +725,17 @@ def build_autopilot_ai_prompt(
         tariff_type, provider, now, hourly_prices=current_data.get('pstryk_buy_hourly'))
 
     # Build hourly plan summary
+    battery = current_data.get("has_battery", True)
     plan_lines = []
     for h in estimation.get("hourly_plan", []):
         zone = _get_g13_zone(h['hour'], month, tariff_weekday(now.date()))
         plan_lines.append(
             f"  {h['hour']:02d}:00 — {h['action'].upper():10s} | "
             f"PV:{h['pv']:5.0f}W | Load:{h['load']:5.0f}W | "
-            f"Bat:{h['battery']:+6.0f}W | Grid:{h['grid']:+6.0f}W | "
-            f"SOC:{h['soc_start']:.0f}→{h['soc_end']:.0f}% | "
-            f"zone:{zone.value}"
+            + (f"Bat:{h['battery']:+6.0f}W | " if battery else "")
+            + f"Grid:{h['grid']:+6.0f}W | "
+            + (f"SOC:{h['soc_start']:.0f}→{h['soc_end']:.0f}% | " if battery else "")
+            + f"zone:{zone.value}"
         )
 
     # RCE sell price calculation
@@ -718,14 +744,27 @@ def build_autopilot_ai_prompt(
 
     # Battery capacity
     bat_cap = current_data.get('battery_capacity') or DEFAULT_BATTERY_CAPACITY
-    bat_cap_kwh = float(bat_cap or DEFAULT_BATTERY_CAPACITY) / 1000
+    bat_cap_kwh = float(bat_cap or DEFAULT_BATTERY_CAPACITY) / 1000 if battery else 0.0
 
     # Render dynamic tariff sections
     tariff_schedule = render_tariff_schedule_section(tariff_ctx)
     tariff_pricing = render_tariff_pricing_section(tariff_ctx, rce_mwh, rce_sell, bat_cap_kwh)
     tariff_rules = render_tariff_key_rules(tariff_ctx, rce_sell, bat_cap_kwh)
 
-    prompt = f"""You are an expert energy management AI for a home solar+battery system in Poland.
+    system_lines = [
+        f"- Battery Capacity: {bat_cap_kwh:.1f} kWh",
+        f"- Max Charge Rate: {bat_cap_kwh * 0.5:.1f} kW (0.5C)",
+        f"- Max Discharge Rate: {bat_cap_kwh * 0.5:.1f} kW (0.5C)",
+        "- Inverter: GoodWe (hybrid, 3-phase)",
+    ] if battery else [NO_BATTERY_PROMPT]
+    soc_line = f"- Battery SOC: {current_data.get('battery_soc', 0)}%\n" if battery else ""
+    health_line = (
+        f"- Battery SOH: {current_data.get('battery_soh', 'N/A')}% "
+        f"(stan: {current_data.get('battery_health', 'N/A')})\n"
+    ) if battery else ""
+    battery_heading = "## 🔋 Bateria\n" if battery else ""
+
+    prompt = f"""You are an expert energy management AI for a home {"solar+battery" if battery else "solar"} system in Poland.
 User's tariff: {tariff_type.upper()} ({provider.upper()}) — season: {tariff_ctx.season}
 
 🚨 CRITICAL FACT — DO NOT CONTRADICT THIS:
@@ -742,17 +781,13 @@ Provide EXACTLY 3 sections:
 3. ## 💰 Oszczędności — estimated savings table (current vs optimized) and top 3 HEMS automation recommendations
 
 ═══ SYSTEM CONFIGURATION ═══
-- Battery Capacity: {bat_cap_kwh:.1f} kWh
-- Max Charge Rate: {bat_cap_kwh * 0.5:.1f} kW (0.5C)
-- Max Discharge Rate: {bat_cap_kwh * 0.5:.1f} kW (0.5C)
-- Inverter: GoodWe (hybrid, 3-phase)
+{chr(10).join(system_lines)}
 - Managed Loads: Boiler 3.8kW, AC, Smart Socket
 
 ═══ CURRENT STATE ({now.strftime('%Y-%m-%d')} {day_names[weekday]} {now.strftime('%H:%M')}) ═══
 - PV Power: {current_data.get('pv_power', 0)} W
 - Load: {current_data.get('load', 0)} W
-- Battery SOC: {current_data.get('battery_soc', 0)}%
-- Grid Power: {current_data.get('grid_power', 0)} W (positive=import, negative=export)
+{soc_line}- Grid Power: {current_data.get('grid_power', 0)} W (positive=import, negative=export)
 - PV Surplus: {current_data.get('pv_surplus', 0)} W
 - Grid Voltage: L1={current_data.get('voltage_l1', 'N/A')}V
 
@@ -791,8 +826,7 @@ PV Forecast:
 {_render_ecowitt(current_data)}{_render_forecast(current_data)}
 
 ═══ SYSTEM HEALTH ═══
-- Battery SOH: {current_data.get('battery_soh', 'N/A')}% (stan: {current_data.get('battery_health', 'N/A')})
-- Inverter thermal: {current_data.get('inverter_thermal', 'N/A')} (radiator: {current_data.get('inverter_temp_radiator', 'N/A')}°C)
+{health_line}- Inverter thermal: {current_data.get('inverter_thermal', 'N/A')} (radiator: {current_data.get('inverter_temp_radiator', 'N/A')}°C)
 - Grid power factor: {current_data.get('grid_power_factor', 'N/A')} (jakość: {current_data.get('grid_quality', 'N/A')})
 - EMS mode: {current_data.get('ems_mode', 'N/A')}
 - Diagnostic errors: {'⚠️ TAK (kod ' + str(current_data.get('diag_status_code', 0)) + ')' if current_data.get('has_errors') else '✅ Brak błędów'}
@@ -829,8 +863,7 @@ KEY CONSTRAINTS:
 
 RESPOND IN POLISH. Format as structured markdown with:
 ## 📊 Analiza bieżącej sytuacji
-## 🔋 Bateria
-## ⚡ Sieć i zużycie
+{battery_heading}## ⚡ Sieć i zużycie
 ## 🩺 Zdrowie systemu
 ## 🎯 Rekomendacje na najbliższe 4 godziny
 

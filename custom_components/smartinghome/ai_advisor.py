@@ -357,6 +357,7 @@ class AIAdvisor:
             grid_for_ai = float(raw_grid) if raw_grid is not None else 0
         except (ValueError, TypeError):
             grid_for_ai = 0
+        battery = data.get("has_battery", True)
         raw_battery = data.get('battery_power', 0)
         try:
             raw_battery_f = float(raw_battery) if raw_battery is not None else 0
@@ -388,8 +389,8 @@ class AIAdvisor:
             "## Stan aktualny",
             f"- Produkcja PV: {data.get('pv_power', 0)} W",
             f"- Sieć: {grid_state}",
-            f"- Bateria SOC: {data.get('battery_soc', 0)}%",
-            f"- Bateria: {battery_state}",
+            *([f"- Bateria SOC: {data.get('battery_soc', 0)}%", f"- Bateria: {battery_state}"] if battery else [
+                "- Instalacja bez magazynu energii — nie proponuj ładowania, rozładowania ani arbitrażu baterią"]),
             f"- Zużycie domu (Load): {data.get('load', 0)} W",
             f"- Nadwyżka PV: {data.get('pv_surplus', 0)} W",
             "",
@@ -474,11 +475,13 @@ class AIAdvisor:
             f"- Expensive window avg: {data.get('rce_expensive_window_avg', 'N/A')} PLN/kWh",
             f"- Arbitrage margin: {data.get('rce_window_arbitrage_margin', 'N/A')} PLN/kWh",
             "",
-            "## Battery",
-            f"- Capacity: {DEFAULT_BATTERY_CAPACITY / 1000} kWh",
-            f"- Available Energy: {data.get('battery_available', 0)} kWh",
-            f"- Runtime: {data.get('battery_runtime', 0)} hours",
-            "",
+            *([
+                "## Battery",
+                f"- Capacity: {DEFAULT_BATTERY_CAPACITY / 1000} kWh",
+                f"- Available Energy: {data.get('battery_available', 0)} kWh",
+                f"- Runtime: {data.get('battery_runtime', 0)} hours",
+                "",
+            ] if battery else []),
             "## Forecast",
             f"- PV Today Total: {data.get('forecast_today', 0)} kWh",
             f"- PV Remaining: {data.get('forecast_remaining', 0)} kWh",

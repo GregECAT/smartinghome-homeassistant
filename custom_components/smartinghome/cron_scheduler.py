@@ -118,6 +118,7 @@ class AICronScheduler:
         return {
             "pv_power": raw.get("sensor.pv_power"),
             "grid_power": grid_for_ai,
+            "has_battery": raw.get("has_battery", True),
             "battery_soc": raw.get("sensor.battery_state_of_charge"),
             "battery_power": raw.get("sensor.battery_power"),
             "load": raw.get("sensor.load"),

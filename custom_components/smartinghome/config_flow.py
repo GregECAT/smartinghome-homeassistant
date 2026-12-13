@@ -40,9 +40,8 @@ from .const import (
     CONF_UPDATE_INTERVAL,
     CONF_SENSOR_MAP,
     CONF_INVERTER_BRAND,
+    CONF_HAS_BATTERY,
     CONF_ECOWITT_ENABLED,
-    DEFAULT_GOODWE_DEVICE_ID,
-    DEFAULT_MODBUS_PORT,
     DEFAULT_MODBUS_SLAVE,
     DEFAULT_UPDATE_INTERVAL,
     get_sensor_map_defaults,
@@ -103,7 +102,6 @@ class SmartingHomeConfigFlow(
         self._license_key: str = ""
         self._license_tier: str = ""
         self._license_mode: str = ""
-        self._device_id: str = DEFAULT_GOODWE_DEVICE_ID
         self._tariff: str = TariffType.G13
         self._data: dict[str, Any] = {}
 
@@ -222,15 +220,14 @@ class SmartingHomeConfigFlow(
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            self._data[CONF_DEVICE_ID] = user_input.get(
-                CONF_DEVICE_ID, DEFAULT_GOODWE_DEVICE_ID
-            )
+            self._data[CONF_HAS_BATTERY] = user_input.get(CONF_HAS_BATTERY, True)
+            self._data[CONF_DEVICE_ID] = user_input.get(CONF_DEVICE_ID, "").strip()
             self._data[CONF_MODBUS_ENABLED] = user_input.get(
                 CONF_MODBUS_ENABLED, False
             )
             if self._data[CONF_MODBUS_ENABLED]:
                 self._data[CONF_MODBUS_PORT] = user_input.get(
-                    CONF_MODBUS_PORT, DEFAULT_MODBUS_PORT
+                    CONF_MODBUS_PORT, ""
                 )
                 self._data[CONF_MODBUS_SLAVE] = user_input.get(
                     CONF_MODBUS_SLAVE, DEFAULT_MODBUS_SLAVE
@@ -241,16 +238,15 @@ class SmartingHomeConfigFlow(
             step_id="inverter",
             data_schema=vol.Schema(
                 {
-                    vol.Required(
-                        CONF_DEVICE_ID,
-                        default=DEFAULT_GOODWE_DEVICE_ID,
-                    ): str,
+                    vol.Optional(CONF_HAS_BATTERY, default=True): bool,
+                    # Empty is fine: the GoodWe device is found by its control entities
+                    vol.Optional(CONF_DEVICE_ID, default=""): str,
                     vol.Optional(
                         CONF_MODBUS_ENABLED, default=False
                     ): bool,
                     vol.Optional(
                         CONF_MODBUS_PORT,
-                        default=DEFAULT_MODBUS_PORT,
+                        default="",
                     ): str,
                     vol.Optional(
                         CONF_MODBUS_SLAVE,
@@ -261,6 +257,23 @@ class SmartingHomeConfigFlow(
                 }
             ),
             errors=errors,
+        )
+
+    async def _async_create(self) -> FlowResult:
+        """Create the entry — one per inverter, or per brand without a device ID."""
+        brand = self._data.get(CONF_INVERTER_BRAND, INVERTER_BRAND_GOODWE)
+        device_id = self._data.get(CONF_DEVICE_ID, "")
+        if not device_id and any(
+            e.data.get(CONF_INVERTER_BRAND, INVERTER_BRAND_GOODWE) == brand
+            for e in self._async_current_entries()
+        ):
+            return self.async_abort(reason="already_configured")
+        fallback = "meter" if brand == INVERTER_BRAND_NONE else brand
+        await self.async_set_unique_id(f"smartinghome_{device_id[:8] or fallback}")
+        self._abort_if_unique_id_configured()
+        return self.async_create_entry(
+            title="Smarting HOME — Energy Management",
+            data=self._data,
         )
 
     async def async_step_tariff(
@@ -296,15 +309,7 @@ class SmartingHomeConfigFlow(
             self._data[CONF_ANTHROPIC_API_KEY] = ""
             self._data[CONF_UPDATE_INTERVAL] = DEFAULT_UPDATE_INTERVAL
 
-            await self.async_set_unique_id(
-                f"smartinghome_{self._data[CONF_DEVICE_ID][:8] or 'meter'}"
-            )
-            self._abort_if_unique_id_configured()
-
-            return self.async_create_entry(
-                title="Smarting HOME — Energy Management",
-                data=self._data,
-            )
+            return await self._async_create()
 
         # Build dynamic tariff options based on default provider
         tariff_options = _get_tariff_options(DEFAULT_ENERGY_PROVIDER)
@@ -357,15 +362,7 @@ class SmartingHomeConfigFlow(
             self._data[CONF_ANTHROPIC_API_KEY] = ""
             self._data[CONF_UPDATE_INTERVAL] = DEFAULT_UPDATE_INTERVAL
 
-            await self.async_set_unique_id(
-                f"smartinghome_{self._data[CONF_DEVICE_ID][:8] or 'meter'}"
-            )
-            self._abort_if_unique_id_configured()
-
-            return self.async_create_entry(
-                title="Smarting HOME — Energy Management",
-                data=self._data,
-            )
+            return await self._async_create()
 
         entity_sel = selector.EntitySelector(
             selector.EntitySelectorConfig(domain="sensor")
@@ -410,15 +407,7 @@ class SmartingHomeConfigFlow(
             )
 
             # Create the config entry
-            await self.async_set_unique_id(
-                f"smartinghome_{self._data[CONF_DEVICE_ID][:8] or 'meter'}"
-            )
-            self._abort_if_unique_id_configured()
-
-            return self.async_create_entry(
-                title="Smarting HOME — Energy Management",
-                data=self._data,
-            )
+            return await self._async_create()
 
         return self.async_show_form(
             step_id="ai",
@@ -679,7 +668,13 @@ class SmartingHomeOptionsFlow(config_entries.OptionsFlow):
                 CONF_INVERTER_BRAND,
                 current.get(CONF_INVERTER_BRAND, INVERTER_BRAND_GOODWE),
             )
-            new_data = {**current, CONF_INVERTER_BRAND: new_brand}
+            new_data = {
+                **current,
+                CONF_INVERTER_BRAND: new_brand,
+                CONF_HAS_BATTERY: user_input.get(
+                    CONF_HAS_BATTERY, current.get(CONF_HAS_BATTERY, True)
+                ),
+            }
             # Update sensor map defaults for the new brand
             brand_defaults = get_sensor_map_defaults(new_brand)
             current_map = dict(new_data.get(CONF_SENSOR_MAP, {}))
@@ -702,6 +697,10 @@ class SmartingHomeOptionsFlow(config_entries.OptionsFlow):
                             CONF_INVERTER_BRAND, INVERTER_BRAND_GOODWE
                         ),
                     ): vol.In(BRAND_OPTIONS),
+                    vol.Optional(
+                        CONF_HAS_BATTERY,
+                        default=current.get(CONF_HAS_BATTERY, True),
+                    ): bool,
                 }
             ),
         )

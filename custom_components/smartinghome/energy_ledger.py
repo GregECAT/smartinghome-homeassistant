@@ -233,7 +233,7 @@ class EnergyLedger:
     def reconcile(
         self, day: date, counted: dict[str, float | None], *,
         buy_price: float, sell_price: float, is_peak: bool, elapsed_min: float,
-        mppt_weights: tuple[float | None, ...] = (),
+        mppt_weights: tuple[float | None, ...] = (), battery: bool = True,
     ) -> dict[str, float]:
         """Add what the sample integration missed today (inverter outage, HA restart).
 
@@ -259,7 +259,10 @@ class EnergyLedger:
             # it). PV, load and the grid meter are reliable — the battery's share
             # of the gap is what balances them.
             net = load + exp - pv - imp  # + battery gave energy, − battery took it
-            dis, chg = max(net, 0.0), max(-net, 0.0)
+            if battery:
+                dis, chg = max(net, 0.0), max(-net, 0.0)
+            else:
+                load = max(0.0, load - net)  # nothing to store it: the house used the balance
         if max(pv, load, chg, dis) < RECONCILE_MIN_KWH and max(imp, exp) < RECONCILE_MIN_KWH:
             if self._topup_mppt(rec, mppt_weights):
                 self._dirty = True
@@ -538,7 +541,8 @@ class EnergyLedger:
     ) -> bool:
         """Rebuild one day's record from recorder history (1-minute resampling).
 
-        entity_ids: pv, bat, grid, soc, import_total, export_total, rce → entity_id.
+        entity_ids: pv, bat, grid, soc, import_total, export_total, rce → entity_id
+        (no "bat" key = an installation without a battery).
         price_at(t, rce_pln_mwh) → (buy zł/kWh, sell zł/kWh, is_peak).
         The live sample chain is left untouched.
         """
@@ -595,6 +599,10 @@ class EnergyLedger:
         t = start
         while t < end:
             pv_w, bat_w, grid_w = value_at("pv", t), value_at("bat", t), value_at("grid", t)
+            if "bat" not in entity_ids:
+                bat_w = 0.0
+                if pv_w is None and not sun_up(t):
+                    pv_w = 0.0  # an inverter without a battery is off in the dark
             if pv_w is None or bat_w is None or grid_w is None:
                 # No data yet (e.g. inverter added to HA later that day) — a gap, not zeros
                 self.update_gap()

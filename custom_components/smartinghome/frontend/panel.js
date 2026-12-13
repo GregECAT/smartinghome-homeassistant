@@ -267,6 +267,16 @@ class SmartingHomePanel extends HTMLElement {
     const ev = new Event("hass-toggle-menu", { bubbles: true, composed: true });
     this.dispatchEvent(ev);
   }
+  /* ── Installation without a battery ─────────── */
+  // settings.json gets has_battery from the config entry (v1.121); no key = has a battery
+  get _hasBattery() { return this._settings?.has_battery !== false; }
+
+  // hides everything marked .needs-battery (CSS on :host)
+  _applyBatteryView() {
+    this.toggleAttribute('no-battery', !this._hasBattery);
+    if (!this._hasBattery && this._activeTab === 'battery') this._switchTab('overview');
+  }
+
   _switchTab(tab) {
     this._activeTab = tab;
     this.shadowRoot.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
@@ -834,6 +844,7 @@ class SmartingHomePanel extends HTMLElement {
     try {
       this._settings = await this._getSettings();
       this._settingsLoaded = true;
+      this._applyBatteryView();
       // Day/night energy: computed server-side — no browser restore needed
       this._updateKeyStatus();
       // Restore model selections
@@ -4677,11 +4688,12 @@ class SmartingHomePanel extends HTMLElement {
     const f = det.factors || {};
     const w = det.weights || {};
     const factorRows = [
-      ["savings", "💰 Oszczędność", "ile taniej niż bez PV i baterii"],
-      ["peak", "🔋 Szczyt z baterii", "zużycie w drogich strefach pokryte baterią"],
+      ["savings", "💰 Oszczędność", this._hasBattery ? "ile taniej niż bez PV i baterii" : "ile taniej niż bez PV"],
+      this._hasBattery ? ["peak", "🔋 Szczyt z baterii", "zużycie w drogich strefach pokryte baterią"]
+        : ["peak", "🏠 Szczyt bez sieci", "zużycie w drogich strefach pokryte własnym PV"],
       ["tariff", "🌙 Zakup w taniej strefie", "udział importu kupionego off-peak"],
       ["autarky", "⚡ Autarkia", "zużycie domu pokryte własnym PV"],
-      ["self_consumption", "♻️ Autokonsumpcja", "PV zużyte na miejscu (dom + bateria)"],
+      ["self_consumption", "♻️ Autokonsumpcja", this._hasBattery ? "PV zużyte na miejscu (dom + bateria)" : "PV zużyte na miejscu"],
       ["pv", "☀️ PV vs prognoza", "produkcja względem prognozy do tej pory"],
     ];
 
@@ -4756,13 +4768,13 @@ class SmartingHomePanel extends HTMLElement {
     const inputStyle = 'background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:6px;padding:4px;width:70px';
     el.innerHTML = `
       <div style="color:#94a3b8; margin-bottom:8px">Woda jest grzana piecem C.O.; bojler służy tylko do odebrania nadwyżki PV.
-        W oknie południowym, gdy bateria jest pełna i energia płynie do sieci, bojler się włącza zamiast sprzedawać tanio.
-        Wyłącza się, gdy nadwyżka zniknie (bateria zaczyna oddawać prąd, dom bierze z sieci) lub kończy się okno.
+        W oknie południowym, gdy ${this._hasBattery ? 'bateria jest pełna i ' : ''}energia płynie do sieci, bojler się włącza zamiast sprzedawać tanio.
+        Wyłącza się, gdy nadwyżka zniknie (${this._hasBattery ? 'bateria zaczyna oddawać prąd, ' : ''}dom bierze z sieci) lub kończy się okno.
         Wysokie napięcie przy eksporcie (≥ 252 V) też go włącza. Harmonogram godzinowy bojlera pozostaje wyłączony.</div>
       <div style="display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-bottom:8px">
         <label style="display:flex; gap:6px; align-items:center; cursor:pointer"><input type="checkbox" id="w4b-en" ${cfg.enabled ? 'checked' : ''}/> <b>Włączony</b></label>
         <span>Okno: <input type="number" id="w4b-start" min="0" max="23" value="${cfg.window[0]}" style="${inputStyle}"/> – <input type="number" id="w4b-end" min="1" max="24" value="${cfg.window[1]}" style="${inputStyle}"/> h</span>
-        <span>Bateria ≥ <input type="number" id="w4b-soc" min="80" max="100" value="${cfg.min_soc}" style="${inputStyle}"/> %</span>
+        <span class="needs-battery">Bateria ≥ <input type="number" id="w4b-soc" min="80" max="100" value="${cfg.min_soc}" style="${inputStyle}"/> %</span>
         <span>Eksport ≥ <input type="number" id="w4b-exp" min="300" step="100" value="${cfg.min_export_w}" style="${inputStyle}"/> W</span>
         <span title="Temperatura z czujnika zasobnika CWU w module „Ogrzewanie”. Puste = bez limitu.">CWU maks. <input type="number" id="w4b-water" min="30" max="90" placeholder="—" value="${cfg.water_max_c ? cfg.water_max_c : ''}" style="${inputStyle}"/> °C</span>
         <button onclick="this.getRootNode().host._saveBoilerSurplus()" style="background:#2ecc71;color:#0f172a;border:none;border-radius:6px;padding:6px 14px;font-weight:700;cursor:pointer">💾 Zapisz</button>
@@ -4823,7 +4835,7 @@ class SmartingHomePanel extends HTMLElement {
       ? `<span style="color:#2ecc71">✅ cały depozyt zostanie wykorzystany</span> — każda oddana kWh jest warta pełne RCE × 1,23, autopilot liczy sprzedaż normalnie.`
       : f > 0
         ? `<span style="color:#e67e22">⚠️ część depozytu przepadnie</span> — kolejna oddana kWh jest warta tylko zwrot (30%). Autopilot obniża wartość sprzedaży do ${Math.round(f * 100)}%.`
-        : `<span style="color:#e74c3c">⛔ depozyt przekracza rachunki za energię na rok naprzód</span> — kolejna oddana kWh nic nie da. Autopilot nie planuje sprzedaży z baterii.`;
+        : `<span style="color:#e74c3c">⛔ depozyt przekracza rachunki za energię na rok naprzód</span> — kolejna oddana kWh nic nie da.${this._hasBattery ? ' Autopilot nie planuje sprzedaży z baterii.' : ''}`;
     const tile = (label, val, sub, color) => `
       <div style="background:rgba(15,23,42,0.5); border:1px solid #1e293b; border-radius:10px; padding:10px">
         <div style="font-size:9px; color:#64748b; text-transform:uppercase">${label}</div>
@@ -5046,7 +5058,7 @@ class SmartingHomePanel extends HTMLElement {
     const inp = 'background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:6px;padding:4px;width:70px';
     el.innerHTML = `
       <div style="color:#94a3b8; margin-bottom:8px">Falownik wyłącza się, gdy średnia 10-minutowa napięcia przekroczy ${cfg.limit_v} V.
-        Przy eksporcie i średniej ≥ ${cfg.target_v} V: najpierw bateria przejmuje energię, bojler włącza W4b, potem limit oddawania do sieci spada co ${cfg.step_w} W
+        Przy eksporcie i średniej ≥ ${cfg.target_v} V: ${this._hasBattery ? 'najpierw bateria przejmuje energię, ' : ''}bojler włącza W4b, potem limit oddawania do sieci spada co ${cfg.step_w} W
         (co najmniej co 3 min). Gdy średnia spadnie poniżej ${cfg.release_v} V na 10 min, limit wraca. Klimatyzator nie jest już włączany „na marne”.</div>
       <div style="margin-bottom:8px">Średnia 10 min: ${means || '—'}
         ${st.cap_w != null ? ` · <b style="color:#e67e22">limit oddawania ${st.cap_w} W</b>` : ' · bez ograniczeń'}
@@ -5298,7 +5310,7 @@ class SmartingHomePanel extends HTMLElement {
         <select onchange="this.getRootNode().host._guardSet(${i}, 'entity', this.value)" style="${inputStyle}">${opts}</select>
         <input type="number" min="0" step="100" value="${d.power_w || 0}" title="Moc [W]" onchange="this.getRootNode().host._guardSet(${i}, 'power_w', parseInt(this.value) || 0)" style="${inputStyle}" />
         <select onchange="this.getRootNode().host._guardSet(${i}, 'mode', this.value)" style="${inputStyle}">
-          ${Object.entries(SmartingHomePanel.GUARD_MODES).map(([k, v]) => `<option value="${k}" ${d.mode === k ? 'selected' : ''}>${v}</option>`).join('')}
+          ${Object.entries(SmartingHomePanel.GUARD_MODES).map(([k, v]) => `<option value="${k}" ${d.mode === k ? 'selected' : ''}>${this._hasBattery ? v : v.replace(' ponad moc baterii', '')}</option>`).join('')}
         </select>
         <button onclick="this.getRootNode().host._guardRemove(${i})" title="Usuń" style="background:none;border:none;color:#e74c3c;cursor:pointer;font-size:14px">✕</button>
         <div style="grid-column:1/-1; font-size:11px; margin:-2px 0 4px 2px">${tag}</div>
@@ -5308,7 +5320,9 @@ class SmartingHomePanel extends HTMLElement {
     const sumEl = this.shadowRoot.getElementById('hems-w5-sum');
     if (sumEl) sumEl.textContent = cfg.enabled ? `${managed} sterowanych · ${Object.keys(shed).length} wyłączonych teraz` : 'wyłączony';
     el.innerHTML = `
-      <div style="color:#94a3b8; margin-bottom:8px">Bateria pokrywa dom tylko do swojej mocy (~${(((this._settings.arbitrage_params || {}).discharge_kw) || 3.7).toString().replace('.', ',')} kW) i do granicy BMS. Duże odbiorniki ponad to w szczycie idą z sieci po najwyższej cenie — strażnik je wyłącza i po szczycie włącza z powrotem. Gdy ręcznie włączysz odbiornik, strażnik zostawi go do końca szczytu.</div>
+      <div style="color:#94a3b8; margin-bottom:8px">${this._hasBattery
+        ? `Bateria pokrywa dom tylko do swojej mocy (~${(((this._settings.arbitrage_params || {}).discharge_kw) || 3.7).toString().replace('.', ',')} kW) i do granicy BMS. Duże odbiorniki ponad to w szczycie idą`
+        : 'Odbiorniki, których nie pokrywa PV, w szczycie idą'} z sieci po najwyższej cenie — strażnik je wyłącza i po szczycie włącza z powrotem. Gdy ręcznie włączysz odbiornik, strażnik zostawi go do końca szczytu.</div>
       <label style="display:flex; gap:8px; align-items:center; margin-bottom:10px; cursor:pointer">
         <input type="checkbox" ${cfg.enabled ? 'checked' : ''} onchange="this.getRootNode().host._guardSetEnabled(this.checked)" />
         <b>Strażnik odbiorników w szczycie włączony</b>
@@ -6241,7 +6255,7 @@ class SmartingHomePanel extends HTMLElement {
       tips.push('💡 Magazyn energii min. <strong>' + Math.round(deficit/180) + ' kWh</strong> pokryje deficyt');
       tips.push('☀️ Lub zwiększ PV o <strong>' + (Math.round(deficit/200*10)/10) + ' kWp</strong>');
       tips.push('🏠 LED, pompa ciepła COP 4+, izolacja — kluczowe zimą');
-      tips.push(`💰 Taryfa ${this._settings.tariff_plan || 'G13'} — ładuj baterię w nocy (off-peak), zużywaj w szczycie`);
+      if (this._hasBattery) tips.push(`💰 Taryfa ${this._settings.tariff_plan || 'G13'} — ładuj baterię w nocy (off-peak), zużywaj w szczycie`);
     } else if (data.some(d => d.cons > 0)) {
       tips.push('🏆 <strong>Brawo!</strong> Instalacja pokrywa zimowe zapotrzebowanie!');
       tips.push('💰 Sprzedawaj nadwyżki po korzystnych cenach RCE');
@@ -7248,7 +7262,7 @@ class SmartingHomePanel extends HTMLElement {
     const scores = { data: 100, inv: 100, pv: 100, bat: 100, grid: 100, alarms: 100 };
 
     // Data availability
-    const coreSensors = ['pv_power', 'load_power', 'grid_power', 'battery_power', 'battery_soc'];
+    const coreSensors = ['pv_power', 'load_power', 'grid_power', ...(this._hasBattery ? ['battery_power', 'battery_soc'] : [])];
     let available = 0;
     coreSensors.forEach(k => { if (this._nm(k) !== null) available++; });
     scores.data = Math.round((available / coreSensors.length) * 100);
@@ -7272,7 +7286,8 @@ class SmartingHomePanel extends HTMLElement {
 
     // Battery
     const batSoc = this._nm('battery_soc');
-    if (batSoc === null) { scores.bat = 30; }
+    if (!this._hasBattery) { /* weight 0 below */ }
+    else if (batSoc === null) { scores.bat = 30; }
     else {
       const batAlerts = alerts.filter(a => a.source === 'Bateria');
       if (batAlerts.some(a => a.level === 'critical')) scores.bat = 20;
@@ -7290,12 +7305,13 @@ class SmartingHomePanel extends HTMLElement {
     scores.alarms = Math.max(0, 100 - critCount * 30 - warnCount * 10);
 
     // Weighted total
-    const weights = { data: 0.15, inv: 0.20, pv: 0.20, bat: 0.15, grid: 0.15, alarms: 0.15 };
-    let total = 0;
+    const weights = { data: 0.15, inv: 0.20, pv: 0.20, bat: this._hasBattery ? 0.15 : 0, grid: 0.15, alarms: 0.15 };
+    let total = 0, sum = 0;
     for (const [k, w] of Object.entries(weights)) {
       total += scores[k] * w;
+      sum += w;
     }
-    return { total: Math.round(total), ...scores };
+    return { total: Math.round(total / sum), ...scores };
   }
 
   _renderAlertStatusBar(alerts, health) {
@@ -9173,7 +9189,7 @@ class SmartingHomePanel extends HTMLElement {
         const low = byPrice.filter(h => avg[h] <= 0.30);
         const range = (hs) => { const v = hs.map(h => avg[h]); return `${Math.min(...v).toFixed(2)}–${Math.max(...v).toFixed(2)} zł`; };
         const lines = [`<div>💰 <strong style="color:#2ecc71">${ranges(top)}</strong> = najlepsza sprzedaż (${range(top)})</div>`];
-        if (low.length) lines.push(`<div>❌ <strong style="color:#e74c3c">${ranges(low)}</strong> = nie sprzedawaj — ładuj baterię z PV (${range(low)})</div>`);
+        if (low.length) lines.push(`<div>❌ <strong style="color:#e74c3c">${ranges(low)}</strong> = nie sprzedawaj — ${this._hasBattery ? 'ładuj baterię z PV' : 'zużyj prąd w domu'} (${range(low)})</div>`);
         if ((this._settings.tariff_plan || "G13") === "G13") {
           const d = new Date(); const wk = d.getDay() === 0 || d.getDay() === 6;
           const winter = [9, 10, 11, 0, 1, 2].includes(d.getMonth());
@@ -10262,6 +10278,7 @@ class SmartingHomePanel extends HTMLElement {
     this.shadowRoot.innerHTML = `
       <style>
         :host { display: block; height: 100%; color-scheme: dark; }
+        :host([no-battery]) .needs-battery { display: none !important; }
         * { box-sizing: border-box; margin: 0; padding: 0; }
         select, option { color-scheme: dark; background-color: #1e293b; color: #e0e6ed; }
 
@@ -11660,7 +11677,7 @@ class SmartingHomePanel extends HTMLElement {
               <button class="tab-btn active" data-tab="overview" onclick="this.getRootNode().host._switchTab('overview')">📊 Przegląd</button>
               <button class="tab-btn" data-tab="energy" onclick="this.getRootNode().host._switchTab('energy')">⚡ Energia</button>
               <button class="tab-btn" data-tab="tariff" onclick="this.getRootNode().host._switchTab('tariff')">💰 Taryfy & RCE</button>
-              <button class="tab-btn" data-tab="battery" onclick="this.getRootNode().host._switchTab('battery')">🔋 Bateria</button>
+              <button class="tab-btn needs-battery" data-tab="battery" onclick="this.getRootNode().host._switchTab('battery')">🔋 Bateria</button>
               <button class="tab-btn" data-tab="hems" onclick="this.getRootNode().host._switchTab('hems')">🤖 HEMS</button>
               <button class="tab-btn" data-tab="roi" onclick="this.getRootNode().host._switchTab('roi')">📈 Opłacalność</button>
               <button class="tab-btn" data-tab="winter" onclick="this.getRootNode().host._switchTab('winter')">❄️ Zima na plusie</button>
@@ -11745,17 +11762,17 @@ class SmartingHomePanel extends HTMLElement {
                 <animateMotion id="anim-inv-load" dur="2.5s" repeatCount="indefinite" path="M 350,180 V 90 H 620" />
               </g>
               <!-- Battery → Inverter -->
-              <path class="fl-line" id="line-batt-inv" d="M 80,340 V 410 H 350 V 260" />
-              <g id="fl-batt-inv" class="fl-dot batt-discharge" style="display:none">
+              <path class="fl-line needs-battery" id="line-batt-inv" d="M 80,340 V 410 H 350 V 260" />
+              <g id="fl-batt-inv" class="fl-dot batt-discharge needs-battery" style="display:none">
                 <circle r="5" />
                 <animateMotion id="anim-batt-inv" dur="2.5s" repeatCount="indefinite" path="M 80,340 V 410 H 350 V 260" />
               </g>
               <!-- Inverter -> Battery -->
-              <g id="fl-inv-batt" class="fl-dot batt-charge" style="display:none">
+              <g id="fl-inv-batt" class="fl-dot batt-charge needs-battery" style="display:none">
                 <circle r="5" />
                 <animateMotion id="anim-inv-batt" dur="2.5s" repeatCount="indefinite" path="M 350,260 V 410 H 80 V 340" />
               </g>
-              <g id="fl-inv-batt-pv" class="fl-dot pv-charge" style="display:none">
+              <g id="fl-inv-batt-pv" class="fl-dot pv-charge needs-battery" style="display:none">
                 <circle r="7" style="animation: pvPulse 1.2s ease-in-out infinite" />
                 <text text-anchor="middle" dominant-baseline="central" font-size="10" fill="#fff" style="font-weight:900; filter:drop-shadow(0 0 4px #00aaff)">⚡</text>
                 <animateMotion id="anim-inv-batt-pv" dur="2.5s" repeatCount="indefinite" path="M 350,260 V 410 H 80 V 340" />
@@ -11861,7 +11878,7 @@ class SmartingHomePanel extends HTMLElement {
               </div>
 
               <!-- 🔋 BATTERY (left, below PV) -->
-              <div class="batt-area">
+              <div class="batt-area needs-battery">
                 <div class="node" id="batt-node" style="border-color: rgba(0,212,255,0.2); transition: border-color 0.5s, box-shadow 0.5s; display:flex; flex-direction: row; align-items: stretch; gap: 16px; padding: 16px;">
                   <!-- Left Graphic -->
                   <div class="battery-graphic" id="batt-graphic">
@@ -12000,7 +12017,7 @@ class SmartingHomePanel extends HTMLElement {
             <div class="card-title">🩺 Zdrowie systemu</div>
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; padding:4px 0" id="sh-health-grid">
               <!-- Battery SOH -->
-              <div style="background:rgba(255,255,255,0.03); border-radius:10px; padding:12px; border:1px solid rgba(255,255,255,0.06)">
+              <div class="needs-battery" id="sh-soh-tile" style="background:rgba(255,255,255,0.03); border-radius:10px; padding:12px; border:1px solid rgba(255,255,255,0.06)">
                 <div style="font-size:9px; color:#64748b; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:6px">🔋 Bateria SOH</div>
                 <div style="display:flex; align-items:baseline; gap:4px">
                   <div style="font-size:22px; font-weight:800" id="sh-soh-val">—</div>
@@ -12145,7 +12162,7 @@ class SmartingHomePanel extends HTMLElement {
               <div style="font-size:9px; color:#a855f7; text-transform:uppercase">⚡ Nadwyżka PV</div>
               <div style="font-size:22px; font-weight:800; color:#a855f7; margin-top:4px" id="v-en-surplus">— W</div>
             </div>
-            <div class="card" style="text-align:center; padding:12px 8px; border-left:3px solid #00d4ff">
+            <div class="card needs-battery" id="en-batt-tile" style="text-align:center; padding:12px 8px; border-left:3px solid #00d4ff">
               <div style="font-size:9px; color:#00d4ff; text-transform:uppercase">🔋 Bateria</div>
               <div style="font-size:22px; font-weight:800; color:#00d4ff; margin-top:4px" id="v-en-batt-power">— W</div>
               <div style="font-size:11px; color:#94a3b8; margin-top:2px" id="v-en-batt-info">—% · STANDBY</div>
@@ -12250,7 +12267,7 @@ class SmartingHomePanel extends HTMLElement {
               </div>
             </div>
             <div class="card">
-              <div class="card-title">⚙️ Falownik & Bateria</div>
+              <div class="card-title">⚙️ Falownik<span class="needs-battery"> & Bateria</span></div>
               <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px">
                 <div style="background:rgba(247,183,49,0.08); border-radius:10px; padding:10px; text-align:center">
                   <div style="font-size:9px; color:#f7b731; text-transform:uppercase">Moc falownika</div>
@@ -12261,7 +12278,7 @@ class SmartingHomePanel extends HTMLElement {
                   <div style="font-size:22px; font-weight:800; color:#fff; margin-top:2px" id="v-en-inv-t">— °C</div>
                 </div>
               </div>
-              <div style="padding-top:8px; border-top:1px solid rgba(255,255,255,0.06)">
+              <div class="needs-battery" id="en-batt-params" style="padding-top:8px; border-top:1px solid rgba(255,255,255,0.06)">
                 <div style="font-size:9px; color:#64748b; text-transform:uppercase; margin-bottom:6px">🔋 Bateria</div>
                 <div class="dr"><span class="lb">Napięcie</span><span class="vl" id="v-en-batt-v">— V</span></div>
                 <div class="dr"><span class="lb">Prąd</span><span class="vl" id="v-en-batt-a">— A</span></div>
@@ -12269,7 +12286,7 @@ class SmartingHomePanel extends HTMLElement {
                 <div class="dr"><span class="lb">Energia dostępna</span><span class="vl" style="color:#00d4ff" id="v-en-batt-energy">— kWh</span></div>
                 <div class="dr"><span class="lb">Czas pracy (est.)</span><span class="vl" id="v-en-batt-runtime">—</span></div>
               </div>
-              <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; padding-top:8px; border-top:1px solid rgba(255,255,255,0.06)">
+              <div class="needs-battery" id="en-batt-today" style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; padding-top:8px; border-top:1px solid rgba(255,255,255,0.06)">
                 <div style="background:rgba(46,204,113,0.08); border-radius:8px; padding:8px; text-align:center">
                   <div style="font-size:9px; color:#2ecc71; text-transform:uppercase">↑ Ładowanie dziś</div>
                   <div style="font-size:16px; font-weight:800; color:#2ecc71; margin-top:2px" id="v-en-batt-charge">— kWh</div>
@@ -12369,7 +12386,7 @@ class SmartingHomePanel extends HTMLElement {
           </div>
 
           <!-- ROW 7: Quick Actions -->
-          <div class="card">
+          <div class="card needs-battery" id="en-quick-actions">
             <div class="card-title">⚡ Szybkie akcje</div>
 
             <!-- START row -->
@@ -12817,7 +12834,7 @@ class SmartingHomePanel extends HTMLElement {
 
           <!-- ═══ KPI STRIP ═══ -->
           <div class="hems-kpis">
-            <div class="hems-kpi">
+            <div class="hems-kpi needs-battery" id="hems-kpi-soc-tile">
               <div class="kpi-label">🔋 SOC</div>
               <div class="kpi-val" id="hems-kpi-soc" style="color:#2ecc71">—%</div>
             </div>
@@ -12836,7 +12853,7 @@ class SmartingHomePanel extends HTMLElement {
           </div>
 
           <!-- ═══ MANUAL CONTROLS ═══ -->
-          <div class="card" style="margin-bottom:14px">
+          <div class="card needs-battery" id="hems-manual-card" style="margin-bottom:14px">
             <div class="card-title">⚙️ Sterowanie Ręczne Trybem HEMS</div>
             <div class="actions">
               <button class="action-btn" onclick="this.getRootNode().host._serviceButton(this,'smartinghome','set_mode',{mode:'auto'})">🔄 Tryb Auto</button>
@@ -12861,7 +12878,7 @@ class SmartingHomePanel extends HTMLElement {
           </div>
 
           <!-- ═══ W0: GRID IMPORT GUARD (NADRZĘDNA OCHRONA) ═══ -->
-          <div class="hems-layer" id="hems-layer-w0">
+          <div class="hems-layer needs-battery" id="hems-layer-w0">
             <div class="hems-layer-header" onclick="this.getRootNode().host._toggleHEMSSection('w0')">
               <div class="hl-left">
                 <span class="hl-tag" style="background:rgba(231,76,60,0.2);color:#e74c3c">W0</span>
@@ -12893,7 +12910,7 @@ class SmartingHomePanel extends HTMLElement {
           </div>
 
           <!-- ═══ W1: HARMONOGRAM G13 ═══ -->
-          <div class="hems-layer" id="hems-layer-w1">
+          <div class="hems-layer needs-battery" id="hems-layer-w1">
             <div class="hems-layer-header" onclick="this.getRootNode().host._toggleHEMSSection('w1')">
               <div class="hl-left">
                 <span class="hl-tag" style="background:rgba(230,126,34,0.15);color:#e67e22">W1</span>
@@ -12952,7 +12969,7 @@ class SmartingHomePanel extends HTMLElement {
           </div>
 
           <!-- ═══ W2: RCE DYNAMICZNE ═══ -->
-          <div class="hems-layer" id="hems-layer-w2">
+          <div class="hems-layer needs-battery" id="hems-layer-w2">
             <div class="hems-layer-header" onclick="this.getRootNode().host._toggleHEMSSection('w2')">
               <div class="hl-left">
                 <span class="hl-tag" style="background:rgba(0,212,255,0.15);color:#00d4ff">W2</span>
@@ -13020,7 +13037,7 @@ class SmartingHomePanel extends HTMLElement {
           </div>
 
           <!-- ═══ W3: BEZPIECZEŃSTWO SOC ═══ -->
-          <div class="hems-layer" id="hems-layer-w3">
+          <div class="hems-layer needs-battery" id="hems-layer-w3">
             <div class="hems-layer-header" onclick="this.getRootNode().host._toggleHEMSSection('w3')">
               <div class="hl-left">
                 <span class="hl-tag" style="background:rgba(231,76,60,0.15);color:#e74c3c">W3</span>
@@ -13160,32 +13177,32 @@ class SmartingHomePanel extends HTMLElement {
               <!-- Nadwyżka: Bojler -->
               <div class="hems-auto-card" id="hac-sur-blr">
                 <div class="hac-top"><span class="hac-icon">☀️</span><span class="hac-name">Nadwyżka → Bojler</span><span class="hac-status" id="hac-sur-blr-st">—</span></div>
-                <div class="hac-desc">Bojlerem steruje W4b: okno południowe, bateria pełna, eksport do sieci.</div>
+                <div class="hac-desc">Bojlerem steruje W4b: okno południowe,<span class="needs-battery"> bateria pełna,</span> eksport do sieci.</div>
                 <div class="hac-sensors">
                   <span class="hs-label">Nadwyżka:</span><span class="hs-val" id="hac-sb-sur">—</span>
-                  <span class="hs-label">SOC:</span><span class="hs-val" id="hac-sb-soc">—</span>
+                  <span class="hs-label needs-battery">SOC:</span><span class="hs-val needs-battery" id="hac-sb-soc">—</span>
                 </div>
               </div>
               <!-- Nadwyżka: Klima -->
               <div class="hems-auto-card" id="hac-sur-ac">
                 <div class="hac-top"><span class="hac-icon">❄️</span><span class="hac-name">Nadwyżka → Klima</span><span class="hac-status" id="hac-sur-ac-st">—</span></div>
-                <div class="hac-desc">&gt;3kW nadwyżki + SOC &gt;85% → Klima ON.</div>
+                <div class="hac-desc">&gt;3kW nadwyżki<span class="needs-battery"> + SOC &gt;85%</span> → Klima ON.</div>
                 <div class="hac-sensors">
                   <span class="hs-label">Nadwyżka:</span><span class="hs-val" id="hac-sa-sur">—</span>
-                  <span class="hs-label">SOC:</span><span class="hs-val" id="hac-sa-soc">—</span>
+                  <span class="hs-label needs-battery">SOC:</span><span class="hs-val needs-battery" id="hac-sa-soc">—</span>
                 </div>
               </div>
               <!-- Nadwyżka: Gniazdko -->
               <div class="hems-auto-card" id="hac-sur-sock">
                 <div class="hac-top"><span class="hac-icon">🔌</span><span class="hac-name">Nadwyżka → Gniazdko 2</span><span class="hac-status" id="hac-sur-sock-st">—</span></div>
-                <div class="hac-desc">&gt;4kW nadwyżki + SOC &gt;90% + klima → Gniazdko ON.</div>
+                <div class="hac-desc">&gt;4kW nadwyżki<span class="needs-battery"> + SOC &gt;90%</span> + klima → Gniazdko ON.</div>
                 <div class="hac-sensors">
                   <span class="hs-label">Nadwyżka:</span><span class="hs-val" id="hac-ss-sur">—</span>
-                  <span class="hs-label">SOC:</span><span class="hs-val" id="hac-ss-soc">—</span>
+                  <span class="hs-label needs-battery">SOC:</span><span class="hs-val needs-battery" id="hac-ss-soc">—</span>
                 </div>
               </div>
               <!-- Awaryjne OFF -->
-              <div class="hems-auto-card" id="hac-emergency">
+              <div class="hems-auto-card needs-battery" id="hac-emergency">
                 <div class="hac-top"><span class="hac-icon">🚨</span><span class="hac-name">Awaryjne OFF</span><span class="hac-status" id="hac-emergency-st">—</span></div>
                 <div class="hac-desc">SOC &lt; 50% → wyłącz wszystkie obciążenia.</div>
                 <div class="hac-sensors">
@@ -13197,8 +13214,8 @@ class SmartingHomePanel extends HTMLElement {
           </div>
 
           <!-- ═══ W5: SMART PRE-PEAK ═══ -->
-          <div class="hems-layer collapsed" id="hems-layer-w5">
-            <div class="hems-layer-header" onclick="this.getRootNode().host._toggleHEMSSection('w5')">
+          <div class="hems-layer collapsed needs-battery" id="hems-layer-prepeak">
+            <div class="hems-layer-header" onclick="this.getRootNode().host._toggleHEMSSection('prepeak')">
               <div class="hl-left">
                 <span class="hl-tag" style="background:rgba(52,152,219,0.15);color:#3498db">W5</span>
                 <span class="hl-name">Smart Pre-Peak (pogoda + PV)</span>
@@ -14109,7 +14126,7 @@ class SmartingHomePanel extends HTMLElement {
             </div>
 
             <!-- 🔋 Battery -->
-            <div class="hist-section">
+            <div class="hist-section needs-battery" id="hist-battery">
               <div class="hist-section-title">🔋 Bateria — podsumowanie</div>
               <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; text-align:center">
                 <div>
@@ -14169,7 +14186,7 @@ class SmartingHomePanel extends HTMLElement {
                 <div style="font-size:10px; color:#64748b; text-transform:uppercase">Strefa G13</div>
                 <div id="ap-live-zone" style="font-size:13px; font-weight:600; color:#f8fafc">—</div>
               </div>
-              <div style="background:rgba(255,255,255,0.04); border-radius:6px; padding:8px 10px; text-align:center">
+              <div class="needs-battery" id="ap-live-soc-tile" style="background:rgba(255,255,255,0.04); border-radius:6px; padding:8px 10px; text-align:center">
                 <div style="font-size:10px; color:#64748b; text-transform:uppercase">SOC</div>
                 <div id="ap-live-soc" style="font-size:13px; font-weight:600; color:#2ecc71">—</div>
               </div>
@@ -14224,7 +14241,7 @@ class SmartingHomePanel extends HTMLElement {
           </div>
 
           <!-- ═══ ARBITRAGE (Max Zysk) ═══ -->
-          <div class="card" id="ap-arb-card" style="margin-bottom:14px; border:1px solid rgba(247,183,49,0.2); background:linear-gradient(135deg, rgba(247,183,49,0.04) 0%, rgba(46,204,113,0.03) 100%)">
+          <div class="card needs-battery" id="ap-arb-card" style="margin-bottom:14px; border:1px solid rgba(247,183,49,0.2); background:linear-gradient(135deg, rgba(247,183,49,0.04) 0%, rgba(46,204,113,0.03) 100%)">
             <div class="card-title" style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap">
               <span>💰 Arbitraż baterii — Max Zysk</span>
               <span id="ap-arb-badge" style="font-size:11px; padding:3px 10px; border-radius:20px; background:rgba(46,204,113,0.15); color:#2ecc71; font-weight:600">—</span>
@@ -14281,7 +14298,7 @@ class SmartingHomePanel extends HTMLElement {
                 <div style="font-size:9px; color:#64748b">☀️ Prognoza PV</div>
                 <div style="font-size:16px; font-weight:700; color:#f7b731" id="ap-ctx-pv">— kWh</div>
               </div>
-              <div style="padding:8px; border-radius:10px; background:rgba(0,212,255,0.08); text-align:center">
+              <div class="needs-battery" id="ap-ctx-soc-tile" style="padding:8px; border-radius:10px; background:rgba(0,212,255,0.08); text-align:center">
                 <div style="font-size:9px; color:#64748b">🔋 SOC</div>
                 <div style="font-size:16px; font-weight:700; color:#00d4ff" id="ap-ctx-soc">—%</div>
               </div>
@@ -14424,7 +14441,7 @@ class SmartingHomePanel extends HTMLElement {
           <!-- §4 DECISION ENGINE -->
           <div class="card" style="margin-bottom:12px">
             <div class="card-title">🧠 Silnik Decyzji — Smarting HOME</div>
-            <div style="font-size:10px; color:#94a3b8; margin-bottom:12px">Inteligentne rekomendacje na bazie prognozy PV, cen energii i stanu baterii</div>
+            <div style="font-size:10px; color:#94a3b8; margin-bottom:12px">Inteligentne rekomendacje na bazie prognozy PV, cen energii<span class="needs-battery"> i stanu baterii</span></div>
             <div id="fc-decisions">
               <div style="text-align:center; color:#64748b; padding:20px">⏳ Generowanie rekomendacji...</div>
             </div>
@@ -14503,7 +14520,7 @@ class SmartingHomePanel extends HTMLElement {
                 <div class="fc-integ-name">Home Assistant</div>
                 <div class="fc-integ-status" style="color:#2ecc71">✅ Połączono</div>
               </div>
-              <div class="fc-integ-item">
+              <div class="fc-integ-item needs-battery" id="fc-integ-battery-item">
                 <div class="fc-integ-icon">🔋</div>
                 <div class="fc-integ-name">Bateria</div>
                 <div class="fc-integ-status" id="fc-integ-battery" style="color:#64748b">wykrywanie...</div>
@@ -14594,7 +14611,7 @@ class SmartingHomePanel extends HTMLElement {
             </div>
 
             <!-- Bateria -->
-            <div class="alert-tile ok" id="alert-tile-bat" onclick="this.getRootNode().host._showAlertTileDetail('bat')">
+            <div class="alert-tile ok needs-battery" id="alert-tile-bat" onclick="this.getRootNode().host._showAlertTileDetail('bat')">
               <div class="alert-tile-header">
                 <span class="alert-tile-icon">🔋</span>
                 <span class="alert-tile-name">Bateria</span>
@@ -14697,7 +14714,7 @@ class SmartingHomePanel extends HTMLElement {
                   <div class="health-factor-bar"><div class="health-factor-bar-fill" id="hf-pv-bar" style="width:0%;background:#2ecc71"></div></div>
                 </div>
               </div>
-              <div class="health-factor">
+              <div class="health-factor needs-battery" id="hf-bat-row">
                 <div class="health-factor-icon">🔋</div>
                 <div class="health-factor-info">
                   <div class="health-factor-name">Bateria / BMS</div>
@@ -15191,7 +15208,7 @@ class SmartingHomePanel extends HTMLElement {
             <!-- ℹ️ Info -->
             <div class="card" style="grid-column: 1 / -1">
               <div class="card-title">ℹ️ Informacje</div>
-              <div class="dr"><span class="lb">Wersja integracji</span><span class="vl">1.120.3</span></div>
+              <div class="dr"><span class="lb">Wersja integracji</span><span class="vl">1.121.0</span></div>
               <div class="dr"><span class="lb">Ścieżka zdjęć</span><span class="vl" style="font-size:10px">/config/www/smartinghome/</span></div>
               <div class="dr"><span class="lb">Dokumentacja</span><span class="vl"><a href="https://smartinghome.pl/hems/" target="_blank" style="color:#00d4ff">smartinghome.pl/hems</a></span></div>
               <div class="dr"><span class="lb">Wsparcie</span><span class="vl"><a href="https://github.com/GregECAT/smartinghome-homeassistant/issues" target="_blank" style="color:#00d4ff">GitHub Issues</a></span></div>
@@ -15267,7 +15284,28 @@ class SmartingHomePanel extends HTMLElement {
   }
 
   /* ── Action definitions (mirrors backend autopilot_actions.py) ── */
+  // the ones that work without a battery (backend: _ACTIONS_WITHOUT_BATTERY in strategy_controller.py)
+  static ACTIONS_WITHOUT_BATTERY = {
+    voltage_boiler: {}, voltage_klima: {},
+    voltage_critical: { desc: 'Strażnik napięcia: średnia 10 min ≥ 251,5 V → limit eksportu.' },
+    surplus_boiler: { desc: '>2kW nadwyżki → Bojler ON.' },
+    surplus_klima: { desc: '>3kW nadwyżki → Klima ON.' },
+    surplus_gniazdko: { desc: '>4kW nadwyżki → Gniazdko ON.' },
+  };
+
   _getActionDefs() {
+    const all = this._allActionDefs();
+    if (this._hasBattery) return all;
+    const keep = SmartingHomePanel.ACTIONS_WITHOUT_BATTERY;
+    return {
+      categories: all.categories,
+      actions: all.actions.filter(a => keep[a.id])
+        .map(a => ({ ...a, ...keep[a.id], slots: a.slots.filter(s => !s.startsWith('battery')) })),
+      presets: {},
+    };
+  }
+
+  _allActionDefs() {
     if (this._actionDefsCache) return this._actionDefsCache;
 
     const defs = {
@@ -15343,7 +15381,7 @@ class SmartingHomePanel extends HTMLElement {
     const strategies = [
       { id: 'max_self_consumption', icon: '🟢', name: 'Max Autokonsumpcja' },
       { id: 'max_profit', icon: '💰', name: 'Max Zysk' },
-      { id: 'battery_protection', icon: '🔋', name: 'Ochrona Bat.' },
+      ...(this._hasBattery ? [{ id: 'battery_protection', icon: '🔋', name: 'Ochrona Bat.' }] : []),
       { id: 'zero_export', icon: '⚡', name: 'Zero Export' },
       { id: 'weather_adaptive', icon: '🌧️', name: 'Pogodowy' },
       { id: 'ai_full_autonomy', icon: '🧠', name: 'AI Pełna' },
@@ -15474,7 +15512,7 @@ class SmartingHomePanel extends HTMLElement {
     if (!container) return;
 
     // Avoid re-rendering if already populated (except first time or strategy change)
-    const newKey = this._autopilotActiveStrategy || 'none';
+    const newKey = `${this._autopilotActiveStrategy || 'none'}${this._hasBattery ? '' : '|no-battery'}`;
     if (this._lastRenderedActionsKey === newKey && container.children.length > 0) return;
     this._lastRenderedActionsKey = newKey;
 

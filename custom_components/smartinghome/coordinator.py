@@ -25,6 +25,7 @@ from homeassistant.util import dt as dt_util
 from .grid_sign import pcc_to_meter, split_grid_power
 from .pl_holidays import is_day_off
 from .const import (
+    has_battery,
     is_grid_only,
     DOMAIN,
     FEATURE_PV_CALIBRATION,
@@ -245,7 +246,11 @@ def build_sensor_map(
     if resolve_deye:
         from .deye_ha import resolve_sensor
     result: dict[str, str] = {}
+    battery = has_battery(entry_data)
     for key in SENSOR_MAP_KEYS:
+        if not battery and "battery" in key:
+            result[key] = ""
+            continue
         entity_id = user_map.get(key) or brand_defaults.get(key, "")
         if resolve:
             entity_id = _resolve_goodwe_entity(hass, entity_id)
@@ -256,6 +261,26 @@ def build_sensor_map(
     if hass is not None:
         _discover_local_station(hass, result)
     return result
+
+
+# Raw values that don't exist without a battery. Some inverters still report an empty
+# battery input (SOC 0 %, a few watts) and the GoodWe sensors are read by name.
+_BATTERY_SOURCES = (
+    SENSOR_BATTERY_SOC, SENSOR_BATTERY_VOLTAGE, SENSOR_BATTERY_CURRENT, SENSOR_BATTERY_TEMPERATURE,
+    SENSOR_BATTERY_SOH, SENSOR_BATTERY_CHARGE_LIMIT, SENSOR_BATTERY_DISCHARGE_LIMIT,
+    SENSOR_BATTERY_CHARGE_TODAY, SENSOR_BATTERY_DISCHARGE_TODAY,
+)
+
+
+def _inverter_asleep(hass: HomeAssistant) -> bool:
+    """Too dark for an inverter that lives on PV alone (it starts a while after sunrise)."""
+    sun = hass.states.get("sun.sun")
+    if sun is None:
+        return False
+    try:
+        return float(sun.attributes["elevation"]) < 5
+    except (KeyError, TypeError, ValueError):
+        return sun.state == "below_horizon"
 
 
 # Local weather station (Ecowitt) — entity id patterns per sensor_map key
@@ -325,6 +350,7 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._rce_enabled = entry.data.get(CONF_RCE_ENABLED, True)
         self._ecowitt_enabled = entry.data.get(CONF_ECOWITT_ENABLED, False)
         self._sensor_map = build_sensor_map(hass, entry.data)
+        self._has_battery = has_battery(entry.data)
         self._strategy_controller = None
         self._schedule_manager = None
         self._wind_calendar = None
@@ -703,15 +729,18 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 return m[key]
             return next((e for e in fallbacks if self.hass.states.get(e)), "")
 
-        return {
+        counters = {
             "pv": pick("total_production", "sensor.total_pv_generation", "sensor.goodwe_total_pv_generation"),
             "load": pick("total_load_consumption", "sensor.total_load", "sensor.goodwe_total_load"),
-            "charge": pick("total_battery_charge", "sensor.total_battery_charge", "sensor.goodwe_total_battery_charge"),
-            "discharge": pick("total_battery_discharge", "sensor.total_battery_discharge",
-                              "sensor.goodwe_total_battery_discharge"),
             "import": m.get("total_energy_import", ""),
             "export": m.get("total_energy_export", ""),
         }
+        if self._has_battery:
+            counters["charge"] = pick(
+                "total_battery_charge", "sensor.total_battery_charge", "sensor.goodwe_total_battery_charge")
+            counters["discharge"] = pick("total_battery_discharge", "sensor.total_battery_discharge",
+                                         "sensor.goodwe_total_battery_discharge")
+        return counters
 
     async def _async_reconcile_ledger(self, now: datetime, data: dict[str, Any]) -> None:
         """Fill today's ledger from the lifetime counters (outages / restarts lose samples)."""
@@ -738,6 +767,7 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             now.date(), counted,
             buy_price=buy, sell_price=_safe_float(data.get("rce_sell_price")), is_peak=peak,
             elapsed_min=(now - dt_util.start_of_local_day(now)).total_seconds() / 60,
+            battery=self._has_battery,
             mppt_weights=tuple(
                 self._read_power(eid) for i in range(1, 5)
                 if (eid := self._sensor_map.get(f"pv{i}_power"))
@@ -856,6 +886,7 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             added = ledger.reconcile(
                 day, counted, buy_price=buy, sell_price=sell, is_peak=False,
                 elapsed_min=(end - start).total_seconds() / 60,
+                battery=self._has_battery,
             )
         # Money of the export hour by hour: meter kWh × RCE of that hour from PSE (the
         # same prices as the prosumer deposit) — a gap priced at the day's average
@@ -892,11 +923,11 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _ledger_entities(self) -> dict[str, str]:
         m = self._sensor_map
+        battery = {"bat": m.get("battery_power", ""), "soc": m.get("battery_soc", "")}
         return {
             "pv": m.get("pv_power", ""),
-            "bat": m.get("battery_power", ""),
             "grid": m.get("grid_power", ""),
-            "soc": m.get("battery_soc", ""),
+            **(battery if self._has_battery else {}),
             "import_total": m.get("total_energy_import", ""),
             "export_total": m.get("total_energy_export", ""),
             "rce": SENSOR_RCE_PRICE,
@@ -1047,6 +1078,7 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         params = getattr(ctrl, "_arb_params", None) if ctrl else None
         context = {
             "grid_only": is_grid_only(self.entry.data),
+            "has_battery": self._has_battery,
             "is_peak": self._is_peak,
             "autopilot_active": bool(ctrl and getattr(self, "_autopilot_ran", False)),
             "manual_hold": bool(ctrl and ctrl.manual_hold_active),
@@ -1094,11 +1126,12 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ]
         extras = []
         if kpi.get("peak_battery_pct") is not None:
-            extras.append(f"szczyt z baterii {kpi['peak_battery_pct']:.0f}%")
+            source = "z baterii" if self._has_battery else "bez sieci"
+            extras.append(f"szczyt {source} {kpi['peak_battery_pct']:.0f}%")
         if kpi.get("autarky_pct") is not None:
             extras.append(f"autarkia {kpi['autarky_pct']:.0f}%")
         if extras:
-            lines.append("🔋 " + " · ".join(extras))
+            lines.append(("🔋 " if self._has_battery else "🏠 ") + " · ".join(extras))
         if arb:
             plan = []
             if arb.get("charge_start"):
@@ -1169,6 +1202,12 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             canonical = _SENSOR_MAP_TO_CANONICAL.get(key)
             if canonical:
                 data[canonical] = val
+
+        if not self._has_battery:
+            data.update(dict.fromkeys(_BATTERY_SOURCES))
+            data[SENSOR_BATTERY_POWER] = "0"
+            if data.get(SENSOR_PV_POWER) is None and _inverter_asleep(self.hass):
+                data[SENSOR_PV_POWER] = "0"
 
         # Pass 3: Synthetic sensors — compute missing grid/load from available data
         # Sofar/Solarman has no dedicated grid_power or load_power sensor.
@@ -1287,6 +1326,34 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         return data
 
+    def _compute_battery(
+        self, data: dict[str, Any], raw: dict[str, Any], soc: float, load: float
+    ) -> None:
+        """Stored energy, runtime and battery health (all None without a battery)."""
+        if not self._has_battery:
+            data.update(dict.fromkeys((
+                "goodwe_battery_energy_available", "goodwe_battery_runtime", "battery_soh",
+                "battery_charge_limit_a", "battery_discharge_limit_a", "battery_health_score",
+            )))
+            return
+        data["goodwe_battery_energy_available"] = round(
+            (soc - DEFAULT_BATTERY_MIN_SOC) / 100 * DEFAULT_BATTERY_CAPACITY / 1000, 2
+        )
+        data["goodwe_battery_runtime"] = (
+            round(data["goodwe_battery_energy_available"] / (load / 1000), 1)
+            if load > 0 else 0.0
+        )
+        soh = _safe_float(raw.get(SENSOR_BATTERY_SOH), 100.0)
+        data["battery_soh"] = soh
+        data["battery_charge_limit_a"] = _safe_float(raw.get(SENSOR_BATTERY_CHARGE_LIMIT))
+        data["battery_discharge_limit_a"] = _safe_float(raw.get(SENSOR_BATTERY_DISCHARGE_LIMIT))
+        if soh >= 90:
+            data["battery_health_score"] = "good"
+        elif soh >= 70:
+            data["battery_health_score"] = "warning"
+        else:
+            data["battery_health_score"] = "critical"
+
     def _compute_derived(self, raw: dict[str, Any]) -> dict[str, Any]:
         """Compute all HEMS derived sensors."""
         now = datetime.now()
@@ -1313,14 +1380,8 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         # —— Battery calculations ——
         soc = _safe_float(raw.get(SENSOR_BATTERY_SOC))
-        _battery_power = _safe_float(raw.get(SENSOR_BATTERY_POWER))  # noqa: F841
-        data["goodwe_battery_energy_available"] = round(
-            (soc - DEFAULT_BATTERY_MIN_SOC) / 100 * DEFAULT_BATTERY_CAPACITY / 1000, 2
-        )
-        data["goodwe_battery_runtime"] = (
-            round(data["goodwe_battery_energy_available"] / (load / 1000), 1)
-            if load > 0 else 0.0
-        )
+        data["has_battery"] = self._has_battery
+        self._compute_battery(data, raw, soc, load)
 
         # —— Grid frequency average ——
         f1 = _safe_float(raw.get(SENSOR_GRID_FREQUENCY_L1))
@@ -1472,20 +1533,6 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # —— Day/Night energy accumulation (server-side) ——
         day_night = self._accumulate_day_night(load, load_today, home_from_pv)
         data.update(day_night)
-
-        # —— Battery health (SOH + limits) ——
-        soh = _safe_float(raw.get(SENSOR_BATTERY_SOH), 100.0)
-        charge_limit = _safe_float(raw.get(SENSOR_BATTERY_CHARGE_LIMIT))
-        discharge_limit = _safe_float(raw.get(SENSOR_BATTERY_DISCHARGE_LIMIT))
-        data["battery_soh"] = soh
-        data["battery_charge_limit_a"] = charge_limit
-        data["battery_discharge_limit_a"] = discharge_limit
-        if soh >= 90:
-            data["battery_health_score"] = "good"
-        elif soh >= 70:
-            data["battery_health_score"] = "warning"
-        else:
-            data["battery_health_score"] = "critical"
 
         # —— Inverter thermal (dual sensor) ——
         temp_air = _safe_float(raw.get(SENSOR_INVERTER_TEMP))
@@ -1935,7 +1982,7 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Arbitrage potential — dynamic, SOC-aware
         peak_price = G13_PRICES[G13Zone.AFTERNOON_PEAK]
         off_peak_price = G13_PRICES[G13Zone.OFF_PEAK]
-        capacity_kwh = DEFAULT_BATTERY_CAPACITY / 1000
+        capacity_kwh = DEFAULT_BATTERY_CAPACITY / 1000 if self._has_battery else 0.0
         soc_val = _safe_float(raw.get(SENSOR_BATTERY_SOC))
         min_soc_pct = DEFAULT_BATTERY_MIN_SOC
         rt_efficiency = 0.92  # round-trip efficiency
@@ -1992,6 +2039,8 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self, zone: str, soc: float, now: datetime
     ) -> str:
         """Compute the next recommended arbitrage action."""
+        if not self._has_battery:
+            return "Instalacja bez magazynu energii — bez arbitrażu"
         hour = now.hour
         is_weekend = is_day_off(now.date())
 
@@ -2046,7 +2095,8 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         elif meter > 100:
             statuses.append(f"Exporting: {meter:.0f}W")
 
-        statuses.append(f"SOC: {soc:.0f}%")
+        if self._has_battery:
+            statuses.append(f"SOC: {soc:.0f}%")
         return " | ".join(statuses) if statuses else "System idle"
 
     def _compute_recommendation(
@@ -2060,6 +2110,15 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         rce_mwh = _safe_float(raw.get(SENSOR_RCE_PRICE))
         g13_zone = data.get("g13_current_zone", G13Zone.OFF_PEAK)
         hour = now.hour
+
+        if not self._has_battery:
+            if rce_mwh < 0:
+                return "💰 RCE negative — Enable all loads, exported energy earns nothing"
+            if _safe_float(raw.get(SENSOR_PV_POWER)) > 500:
+                return "☀️ PV is producing — Run large loads now instead of exporting"
+            if g13_zone != G13Zone.OFF_PEAK:
+                return "⏰ Expensive tariff hours — Postpone large loads"
+            return "✅ System operating in auto mode"
 
         # Emergency
         if soc < 20:

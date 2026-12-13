@@ -164,6 +164,13 @@ def _safe_float(value: Any, default: float = 0.0) -> float:
         return default
 
 
+# Autopilot actions that make sense without a battery: loads on the surplus, grid voltage
+_ACTIONS_WITHOUT_BATTERY = frozenset({
+    "voltage_boiler", "voltage_klima", "voltage_critical",
+    "surplus_boiler", "surplus_klima", "surplus_gniazdko",
+})
+
+
 def _build_ai_data(data: dict[str, Any]) -> dict[str, Any]:
     """Translate coordinator entity-ID keys to simplified prompt keys.
 
@@ -281,6 +288,7 @@ class StrategyController:
         self._em = energy_manager
         self._active_strategy = AutopilotStrategy.MAX_SELF_CONSUMPTION
         self._enabled = False
+        self._has_battery = True
         # License: LicenseManager.has_feature (None = no gating, e.g. tests)
         self._feature_check = None
         self._strategy_denied_logged: set[str] = set()
@@ -423,6 +431,15 @@ class StrategyController:
         """Set inverter brand for entity discovery."""
         self._inverter_agent._inverter_brand = brand
         _LOGGER.info("InverterAgent: brand set to %s", brand)
+
+    def set_has_battery(self, has_battery: bool) -> None:
+        """Without a battery only the loads and the grid voltage are left to control."""
+        self._has_battery = has_battery
+        self._em.has_battery = has_battery
+
+    def _soc(self, data: dict[str, Any]) -> float:
+        """SOC for the safety layers; no battery = a full one: the surplus goes to the grid."""
+        return _safe_float(data.get(SENSOR_BATTERY_SOC)) if self._has_battery else 100.0
 
     def set_schedule_managed(self, managed: bool) -> None:
         """Set whether ScheduleManager controls this controller.
@@ -918,7 +935,8 @@ class StrategyController:
         weekday = tariff_weekday(now.date())
 
         # Extract key sensor values
-        soc = _safe_float(data.get(SENSOR_BATTERY_SOC))
+        soc = self._soc(data)
+        soc_shown = soc if self._has_battery else None
         pv = _safe_float(data.get(SENSOR_PV_POWER))
         load = _safe_float(data.get(SENSOR_LOAD_TOTAL))
         grid = _safe_float(data.get(SENSOR_GRID_POWER_TOTAL))
@@ -995,7 +1013,7 @@ class StrategyController:
                 "strategy": strategy.value,
                 "strategy_label": AUTOPILOT_STRATEGY_LABELS.get(strategy, ""),
                 "actions": ["⏳ Start — autopilot czeka, aż integracja falownika się uruchomi (do 3 min)"],
-                "soc": soc, "pv": pv, "load": load, "surplus": surplus,
+                "soc": soc_shown, "pv": pv, "load": load, "surplus": surplus,
                 "g13_zone": g13_zone.value, "g13_price": g13_price,
                 "rce_price_mwh": rce_mwh, "ai_reasoning": "",
                 "timestamp": now.strftime("%H:%M:%S"),
@@ -1013,7 +1031,7 @@ class StrategyController:
                 "strategy": strategy.value,
                 "strategy_label": AUTOPILOT_STRATEGY_LABELS.get(strategy, ""),
                 "actions": actions_taken,
-                "soc": soc, "pv": pv, "load": load, "surplus": surplus,
+                "soc": soc_shown, "pv": pv, "load": load, "surplus": surplus,
                 "g13_zone": g13_zone.value, "g13_price": g13_price,
                 "rce_price_mwh": rce_mwh, "ai_reasoning": "",
                 "timestamp": now.strftime("%H:%M:%S"),
@@ -1023,10 +1041,11 @@ class StrategyController:
             }
 
         # W0: Grid Import Guard
-        w0_actions = await self._execute_w0_grid_import_guard(
-            soc, pv, load, grid, g13_zone, g13_price, rce_mwh, hour,
-        )
-        actions_taken.extend(w0_actions)
+        if self._has_battery:
+            w0_actions = await self._execute_w0_grid_import_guard(
+                soc, pv, load, grid, g13_zone, g13_price, rce_mwh, hour,
+            )
+            actions_taken.extend(w0_actions)
 
         # W5: Peak load guard — big loads off the grid in expensive tariff hours
         actions_taken.extend(await self._execute_w5_peak_load_guard(data, soc, grid))
@@ -1044,7 +1063,7 @@ class StrategyController:
 
         # W6: Thermal Throttling — protect inverter from overheating
         thermal_status = data.get("inverter_thermal_status", "ok")
-        if thermal_status in ("hot", "critical"):
+        if self._has_battery and thermal_status in ("hot", "critical"):
             if await self._throttled_action("thermal_throttle", cooldown=300):
                 radiator_temp = data.get("inverter_temp_radiator", 0)
                 if thermal_status == "critical":
@@ -1063,7 +1082,7 @@ class StrategyController:
 
         # W7: SOH Battery Protection — gentle cycling for degraded batteries
         battery_health = data.get("battery_health_score", "good")
-        if battery_health in ("warning", "critical"):
+        if self._has_battery and battery_health in ("warning", "critical"):
             if await self._throttled_action("soh_protection", cooldown=600):
                 soh_val = data.get("battery_soh", 0)
                 if battery_health == "critical":
@@ -1082,7 +1101,11 @@ class StrategyController:
         # STRATEGY-SPECIFIC LAYERS
         # ═══════════════════════════════════════════════════════
 
-        if strategy == AutopilotStrategy.MAX_SELF_CONSUMPTION:
+        if not self._has_battery:
+            actions_taken.append(
+                "🏠 Instalacja bez magazynu energii — działają odbiorniki na nadwyżkę PV i ochrona napięcia")
+
+        elif strategy == AutopilotStrategy.MAX_SELF_CONSUMPTION:
             s_actions = await self._strategy_max_self_consumption(
                 soc, pv, load, surplus, g13_zone, g13_price, hour,
             )
@@ -1143,7 +1166,7 @@ class StrategyController:
             "strategy": strategy.value,
             "strategy_label": AUTOPILOT_STRATEGY_LABELS.get(strategy, ""),
             "actions": actions_taken,
-            "soc": soc,
+            "soc": soc_shown,
             "pv": pv,
             "load": load,
             "surplus": surplus,
@@ -1175,7 +1198,8 @@ class StrategyController:
         month = now.month
         weekday = tariff_weekday(now.date())
 
-        soc = _safe_float(data.get(SENSOR_BATTERY_SOC))
+        soc = self._soc(data)
+        soc_shown = soc if self._has_battery else None
         pv = _safe_float(data.get(SENSOR_PV_POWER))
         load = _safe_float(data.get(SENSOR_LOAD_TOTAL))
         grid = _safe_float(data.get(SENSOR_GRID_POWER_TOTAL))
@@ -1217,11 +1241,12 @@ class StrategyController:
                     )
 
         # W0: Grid Import Guard
-        w0_actions = await self._execute_w0_grid_import_guard(
-            soc, pv, load, grid, g13_zone,
-            G13_PRICES.get(g13_zone, 0.63), rce_mwh, hour,
-        )
-        actions_taken.extend(w0_actions)
+        if self._has_battery:
+            w0_actions = await self._execute_w0_grid_import_guard(
+                soc, pv, load, grid, g13_zone,
+                G13_PRICES.get(g13_zone, 0.63), rce_mwh, hour,
+            )
+            actions_taken.extend(w0_actions)
 
         # W4: Voltage guard (10-min mean → battery, export limit); old cascade if disabled
         actions_taken.extend(await self._execute_w4_voltage(data, soc, grid, pv, v_l1, v_l2, v_l3))
@@ -1239,7 +1264,7 @@ class StrategyController:
             "safety_only": True,
             "strategy": "manual_schedule",
             "actions": actions_taken,
-            "soc": soc,
+            "soc": soc_shown,
             "pv": pv,
             "surplus": surplus,
             "timestamp": now.strftime("%H:%M:%S"),
@@ -1361,6 +1386,8 @@ class StrategyController:
                 continue
 
             is_in_preset = action.id in self._active_action_ids or action.always_active
+            if not self._has_battery and action.id not in _ACTIONS_WITHOUT_BATTERY:
+                is_in_preset = False
 
             if not is_in_preset:
                 if action.status != ActionStatus.IDLE:
@@ -1501,7 +1528,7 @@ class StrategyController:
         snapshot = (boiler.owned, boiler.mode, boiler._last_switch, boiler.reason)
         decision = boiler.decide(BoilerInput(
             hour=dt_util.now().hour,
-            soc=soc,
+            soc=soc if self._has_battery else None,
             export_w=max(grid, 0.0),
             import_w=max(-grid, 0.0),
             battery_w=_safe_float(data.get(SENSOR_BATTERY_POWER)),
@@ -1569,8 +1596,8 @@ class StrategyController:
             in_peak=price_now > cheapest + 0.01,
             grid_import_w=max(-grid, 0.0),
             battery_w=_safe_float(data.get(SENSOR_BATTERY_POWER)),
-            battery_max_w=self._arb_params.discharge_kw * 1000,
-            battery_blocked=limit_a == 0 or soc <= self._arb_params.peak_floor_soc + 1,
+            battery_max_w=self._arb_params.discharge_kw * 1000 if self._has_battery else 0.0,
+            battery_blocked=not self._has_battery or limit_a == 0 or soc <= self._arb_params.peak_floor_soc + 1,
             states=states,
         ))
         msgs: list[str] = []
@@ -1821,7 +1848,7 @@ class StrategyController:
             if await self._throttled_action("v_cascade_t3"):
                 await self._em.check_voltage_protection(v_l1, v_l2, v_l3, soc)
                 self._voltage_cascade_active = True
-                msg = f"W4: ⚡ Napięcie krytyczne {max_v:.0f}V — kaskada T3 ({self._cascade_loads('AC+ładowanie')})"
+                msg = f"W4: ⚡ Napięcie krytyczne {max_v:.0f}V — kaskada T3 ({self._cascade_loads('AC+ładowanie' if self._has_battery else 'AC')})"
                 actions.append(msg)
                 self._log_cascade("voltage", "voltage_t3", msg)
 
@@ -2240,7 +2267,10 @@ class StrategyController:
 
     def _inverter_offline(self, data: dict[str, Any]) -> bool:
         """SOC or battery power missing (coordinator maps unavailable/unknown to None)."""
-        offline = data.get(SENSOR_BATTERY_SOC) is None or data.get(SENSOR_BATTERY_POWER) is None
+        if self._has_battery:
+            offline = data.get(SENSOR_BATTERY_SOC) is None or data.get(SENSOR_BATTERY_POWER) is None
+        else:
+            offline = data.get(SENSOR_PV_POWER) is None and data.get(SENSOR_GRID_POWER_TOTAL) is None
         if offline and not self._offline_since:
             self._offline_since = time.time()
             self._log_decision("inverter_offline", "📡 Brak danych z falownika — autopilot wstrzymany do powrotu połączenia")

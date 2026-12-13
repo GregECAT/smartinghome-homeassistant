@@ -44,7 +44,7 @@ class GuardInput:
     in_peak: bool
     grid_import_w: float        # + = import
     battery_w: float            # + = discharge
-    battery_max_w: float
+    battery_max_w: float        # 0 = no battery
     battery_blocked: bool       # BMS limit 0 A or SOC at the floor
     states: dict[str, str]      # entity → "on"/"off"/"unavailable"
 
@@ -113,9 +113,10 @@ class LoadGuard:
                         and entity not in self.overridden and entity not in self.shed):
                     self.shed[entity] = ("shed", now)
                     self._last_step = now
+                    over = " ponad moc baterii" if inp.battery_max_w else ""
                     actions.append((
                         entity, "turn_off",
-                        f"szczyt — dom {inp.grid_import_w:.0f} W z sieci ponad moc baterii, "
+                        f"szczyt — dom {inp.grid_import_w:.0f} W z sieci{over}, "
                         f"wyłączam {dev.get('name', entity)} do końca szczytu",
                     ))
                     break

@@ -24,9 +24,10 @@
       },
       "inverter": {
         "title": "Konfiguracja falownika",
-        "description": "Skonfiguruj połączenie z falownikiem.",
+        "description": "Skonfiguruj połączenie z falownikiem. ID urządzenia zostaw puste — falownik GoodWe zostanie znaleziony sam; wpisz je tylko, gdy masz ich kilka. Odznacz magazyn energii, jeśli instalacja go nie ma.",
         "data": {
-          "device_id": "ID urządzenia",
+          "has_battery": "Instalacja ma magazyn energii (akumulator)",
+          "device_id": "ID urządzenia (opcjonalnie)",
           "modbus_enabled": "Włącz Modbus RS485",
           "modbus_port": "Port szeregowy Modbus",
           "modbus_slave": "Adres slave Modbus"
@@ -184,6 +185,14 @@
           "weather_temp": "🌤️ Temperatura zewnętrzna (°C)",
           "weather_humidity": "💧 Wilgotność (%)",
           "weather_cloud_cover": "☁️ Zachmurzenie (%)"
+        }
+      },
+      "inverter_brand": {
+        "title": "🔌 Marka falownika",
+        "description": "Zmień markę falownika. Puste mapowania sensorów zostaną uzupełnione domyślnymi dla nowej marki.",
+        "data": {
+          "inverter_brand": "Marka falownika",
+          "has_battery": "Instalacja ma magazyn energii (akumulator)"
         }
       }
     }

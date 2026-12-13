@@ -706,7 +706,7 @@ def render_tariff_pricing_section(
         f"vs buying at {ctx.current_price:.2f} PLN/kWh",
     ]
 
-    if ctx.arbitrage_margin > 0:
+    if ctx.arbitrage_margin > 0 and bat_cap_kwh > 0:
         lines.append(
             f"Arbitrage: {ctx.arbitrage_text}"
         )
@@ -726,7 +726,7 @@ def render_tariff_key_rules(
     """Render tariff-specific KEY RULES for AI prompts."""
     lines = ["═══ TARIFF RULES ═══", ctx.key_rules_text]
 
-    if ctx.arbitrage_margin > 0:
+    if ctx.arbitrage_margin > 0 and bat_cap_kwh > 0:
         lines.extend([
             "",
             f"ARBITRAGE IS KING: charge at {ctx.cheapest_price:.2f} → "

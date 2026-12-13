@@ -50,7 +50,7 @@ VOLTAGE_ON = 252.0         # V — export is pushing the grid voltage up
 @dataclass
 class BoilerInput:
     hour: int
-    soc: float
+    soc: float | None        # None = installation without a battery
     export_w: float          # + = to the grid
     import_w: float          # + = from the grid
     battery_w: float         # + = discharge
@@ -116,11 +116,13 @@ class BoilerSurplus:
         min_soc = float(self.cfg.get("min_soc", 98))
         min_export = float(self.cfg.get("min_export_w", 3000))
         limit = self._water_limit()
+        full = inp.soc is None or inp.soc >= min_soc
+        low = inp.soc is not None and inp.soc < min_soc - 6
         self.water_hot = limit is not None and inp.water_c is not None and inp.water_c >= limit
 
         if inp.state == "off":
             self.owned = False  # off (by us or by hand) — nothing of ours is running
-            surplus = in_window and inp.soc >= min_soc and inp.export_w >= min_export
+            surplus = in_window and full and inp.export_w >= min_export
             # high voltage counts only when the export is PV — not the battery being sold
             high_v = inp.max_voltage >= VOLTAGE_ON and inp.export_w >= 1000 and inp.battery_w <= 300
             # The export is held at the guard's limit while the battery takes little: the PV
@@ -138,8 +140,9 @@ class BoilerSurplus:
                     self.reason = (f"oddawanie ograniczone do {inp.export_cap_w:.0f} W, PV przycinane — "
                                    f"grzeję wodę zamiast tracić produkcję")
                     return "turn_on", self.reason
+                battery = "" if inp.soc is None else f"bateria {inp.soc:.0f}%, "
                 self.reason = (
-                    f"bateria {inp.soc:.0f}%, do sieci {inp.export_w:.0f} W — grzeję wodę z nadwyżki PV"
+                    f"{battery}do sieci {inp.export_w:.0f} W — grzeję wodę z nadwyżki PV"
                     if surplus else
                     f"napięcie {inp.max_voltage:.0f} V przy eksporcie {inp.export_w:.0f} W — odbieram nadwyżkę"
                 )
@@ -152,13 +155,12 @@ class BoilerSurplus:
         if self.mode == "voltage":
             # on for the voltage / a curtailed PV: stays on while PV feeds it; off once the
             # limit is gone and the voltage is down while the battery still wants the energy
-            quiet = (inp.export_cap_w is None and inp.max_voltage < VOLTAGE_ON - 2
-                     and inp.soc < min_soc - 6)
+            quiet = inp.export_cap_w is None and inp.max_voltage < VOLTAGE_ON - 2 and low
             gone = quiet or inp.import_w > 300 or inp.battery_w > 800
         else:
             gone = (
                 not in_window and inp.max_voltage < VOLTAGE_ON
-            ) or inp.import_w > 300 or inp.battery_w > 800 or inp.soc < min_soc - 6
+            ) or inp.import_w > 300 or inp.battery_w > 800 or low
         gone = gone or self.water_hot
         if self._held("off", gone, OFF_HOLD_S, now) and now - self._last_switch >= MIN_ON_S:
             self._last_switch, self.owned = now, False
@@ -172,7 +174,7 @@ class BoilerSurplus:
                 why = f"bateria oddaje {inp.battery_w:.0f} W — nadwyżka PV się skończyła"
             elif mode == "voltage":
                 why = "napięcie spadło, bateria znów potrzebuje energii"
-            elif inp.soc < min_soc - 6:
+            elif low:
                 why = f"bateria spadła do {inp.soc:.0f}%"
             else:
                 why = "koniec okna południowego"

@@ -24,9 +24,10 @@
       },
       "inverter": {
         "title": "Inverter Configuration",
-        "description": "Configure your inverter connection.",
+        "description": "Configure your inverter connection. Leave the device ID empty — a GoodWe inverter is found automatically; enter it only if you have several. Clear the battery box if your installation has no battery.",
         "data": {
-          "device_id": "Device ID",
+          "has_battery": "The installation has a battery",
+          "device_id": "Device ID (optional)",
           "modbus_enabled": "Enable Modbus RS485",
           "modbus_port": "Modbus Serial Port",
           "modbus_slave": "Modbus Slave Address"
@@ -229,7 +230,8 @@
         "title": "🔌 Inverter Brand",
         "description": "Change your inverter brand. Empty sensor mappings will be updated with new defaults.",
         "data": {
-          "inverter_brand": "Inverter Brand"
+          "inverter_brand": "Inverter Brand",
+          "has_battery": "The installation has a battery"
         }
       }
     }
