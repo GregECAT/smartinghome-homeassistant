@@ -151,7 +151,7 @@ Headers:
 
 Body (JSON):
 {
-  "device_id": "7611369d4456498faf570feaf7bdc35d",
+  "device_id": "UUID_INSTANCJI_HOME_ASSISTANT",
   "ha_version": "2026.3.4",
   "integration_version": "1.47.5"
 }
@@ -241,7 +241,7 @@ POST https://a.gregciupek.com/webhook/7cb899c0-5f2c-40f2-8d65-7dcbbbb28f01
 ```json
 {
   "event": "new_free_installation",
-  "device_id": "7611369d4456498faf570feaf7bdc35d",
+  "device_id": "UUID_INSTANCJI_HOME_ASSISTANT",
   "ha_version": "2026.3.4",
   "integration_version": "1.47.5",
   "inverter_brand": "goodwe",

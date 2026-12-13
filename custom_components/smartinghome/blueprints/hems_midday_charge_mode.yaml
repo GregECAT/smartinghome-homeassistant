@@ -11,11 +11,12 @@ blueprint:
   source_url: https://smartinghome.pl/blueprints/hems-midday-charge
   input:
     goodwe_device_id:
-      name: GoodWe Device ID
-      description: "Your GoodWe inverter device ID"
-      default: "02592f41265ac022d0c8b8aa99728b3e"
+      name: GoodWe Inverter
+      description: "Your inverter from the GoodWe integration"
       selector:
-        text:
+        device:
+          filter:
+            - integration: goodwe
 
 trigger:
   - platform: time

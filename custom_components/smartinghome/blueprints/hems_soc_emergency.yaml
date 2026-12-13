@@ -11,10 +11,12 @@ blueprint:
   source_url: https://smartinghome.pl/blueprints/hems-soc-emergency
   input:
     goodwe_device_id:
-      name: GoodWe Device ID
-      default: "02592f41265ac022d0c8b8aa99728b3e"
+      name: GoodWe Inverter
+      description: "Your inverter from the GoodWe integration"
       selector:
-        text:
+        device:
+          filter:
+            - integration: goodwe
     soc_sensor:
       name: Battery SOC Sensor
       default: sensor.battery_state_of_charge
@@ -31,6 +33,10 @@ blueprint:
           step: 5
           unit_of_measurement: "%"
 
+variables:
+  soc_sensor: !input soc_sensor
+  emergency_threshold: !input emergency_threshold
+
 trigger:
   - platform: numeric_state
     entity_id: !input soc_sensor
@@ -46,7 +52,7 @@ action:
     data:
       title: "⚠️ HEMS — SOC Emergency"
       message: >-
-        Battery SOC dropped below {{ !input emergency_threshold }}%!
-        Emergency charging enabled. Current SOC: {{ states(!input soc_sensor) }}%
+        Battery SOC dropped below {{ emergency_threshold }}%!
+        Emergency charging enabled. Current SOC: {{ states(soc_sensor) }}%
 
 mode: single

@@ -11,10 +11,12 @@ blueprint:
   source_url: https://smartinghome.pl/blueprints/hems-rce-cheapest
   input:
     goodwe_device_id:
-      name: GoodWe Device ID
-      default: "02592f41265ac022d0c8b8aa99728b3e"
+      name: GoodWe Inverter
+      description: "Your inverter from the GoodWe integration"
       selector:
-        text:
+        device:
+          filter:
+            - integration: goodwe
     cheapest_window_sensor:
       name: RCE Cheapest Window Binary Sensor
       default: binary_sensor.rce_pse_aktywne_najtansze_okno_dzisiaj

@@ -49,20 +49,20 @@ Integracja HACS mletenay (experimental) udostępnia:
 | `number.goodwe_depth_of_discharge_on_grid` | number  | DOD on-grid                     | 0-99%                                                                   |
 | `number.goodwe_grid_export_limit`          | number  | Limit eksportu (GUI max 10000W) | 0-10000 W                                                               |
 
-**Device ID falownika**: `02592f41265ac022d0c8b8aa99728b3e`
+**Device ID falownika**: w przykładach wpisz zamiast `ID_TWOJEGO_FALOWNIKA` ID swojego falownika — to końcówka adresu strony po `/config/devices/device/`, gdy otworzysz Ustawienia → Urządzenia i usługi → GoodWe → Twój falownik.
 
 ### 2.2 Kluczowe parametry set_parameter
 
 ```yaml
 # Wartości MUSZĄ być STRING (nie int!)
 goodwe.set_parameter:
-  device_id: 02592f41265ac022d0c8b8aa99728b3e
+  device_id: ID_TWOJEGO_FALOWNIKA
   parameter: battery_charge_current
   value: "18.5"   # max ładowanie
   # value: "0"    # blokada ładowania
 
 goodwe.set_parameter:
-  device_id: 02592f41265ac022d0c8b8aa99728b3e
+  device_id: ID_TWOJEGO_FALOWNIKA
   parameter: grid_export_limit
   value: "16000"   # max eksport (powyżej 10000 wymaga set_parameter, nie GUI)
 ```
@@ -91,7 +91,7 @@ goodwe.set_parameter:
 # Krok 3: Ustaw max prąd ładowania
 - action: goodwe.set_parameter
   data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
 
@@ -142,7 +142,7 @@ Gdy użytkownik kliknie STOP na panelu "Wymuś Ładowanie", wykonaj **całą sek
 # Krok 4: Przywróć normalny prąd ładowania (dla PV)
 - action: goodwe.set_parameter
   data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
 
@@ -230,14 +230,14 @@ To jest kluczowe odkrycie — SolarGo ustawił eco_mode_power na wyższą warto�
 # Krok 2: Ustaw max limit eksportu
 - action: goodwe.set_parameter
   data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: grid_export_limit
     value: "16000"
 
 # Krok 3: Zablokuj ładowanie baterii
 - action: goodwe.set_parameter
   data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "0"
 
@@ -309,14 +309,14 @@ Gdy użytkownik kliknie STOP na panelu "Wymuś Rozładowanie", wykonaj **całą 
 # Krok 4: Przywróć ładowanie baterii (odblokuj dla PV)
 - action: goodwe.set_parameter
   data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
 
 # Krok 5: Utrzymaj export limit (nie zeruj — PV nadal może eksportować)
 - action: goodwe.set_parameter
   data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: grid_export_limit
     value: "16000"
 
@@ -411,7 +411,7 @@ Jeśli z jakiegoś powodu eco_discharge przestanie działać:
     option: "general"
 - action: goodwe.set_parameter
   data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "0"
 ```
@@ -456,12 +456,12 @@ Awaryjne przywrócenie normalnego stanu — użyj gdy coś pójdzie nie tak:
 # 4. Przywróć ładowanie i eksport
 - action: goodwe.set_parameter
   data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
 - action: goodwe.set_parameter
   data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: grid_export_limit
     value: "16000"
 ```
@@ -537,7 +537,7 @@ states('sensor.battery_power') | float < -100
 # Krok 4: Ustaw export limit
 - action: goodwe.set_parameter
   data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: grid_export_limit
     value: "16000"
 # Krok 5: KLUCZOWY — ustaw charge_current wg pory dnia
@@ -570,7 +570,7 @@ Autopilot powinien użyć tego template do decyzji:
 # Użycie w akcji:
 - action: goodwe.set_parameter
   data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: >
       {% set h = now().hour %}
@@ -669,7 +669,7 @@ modbus:
   - name: goodwe_rs485
     type: serial
     method: rtu
-    port: /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_BG02YUXJ-if00-port0
+    port: /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_NUMER_ADAPTERA-if00-port0
     baudrate: 9600
     bytesize: 8
     parity: N
@@ -748,8 +748,8 @@ modbus:
         scan_interval: 60
 ```
 
-**Port RS485** — adapter FTDI FT232R. Sprawdź czy istnieje:
-`ls /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_BG02YUXJ-if00-port0`
+**Port RS485** — adapter FTDI FT232R. Nazwę portu swojego adaptera (w przykładach `NUMER_ADAPTERA`) pokaże polecenie:
+`ls /dev/serial/by-id/`
 
 ### 6.3 Integracja GoodWe — HACS mletenay (WYMAGANE!)
 
@@ -778,9 +778,9 @@ System wymaga integracji **mletenay (experimental)** z HACS, NIE natywnej integr
 | `sensor.battery_current`                   | sensor | Monitoring prądu baterii      |
 | `sensor.battery_voltage`                   | sensor | Monitoring napięcia baterii   |
 
-**Device ID falownika:** `02592f41265ac022d0c8b8aa99728b3e`
+**Device ID falownika:** `ID_TWOJEGO_FALOWNIKA` w przykładach oznacza ID Twojego falownika.
 
-Sprawdź w: Ustawienia → Urządzenia → GoodWe → kliknij falownik → URL zawiera device_id.
+Sprawdź w: Ustawienia → Urządzenia i usługi → GoodWe → Twój falownik → końcówka adresu strony po `/config/devices/device/`.
 
 ### 6.4 Serwis goodwe.set_parameter — parametry falownika
 
@@ -962,7 +962,7 @@ modbus:
   - name: goodwe_rs485
     type: serial
     method: rtu
-    port: /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_BG02YUXJ-if00-port0
+    port: /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_NUMER_ADAPTERA-if00-port0
     baudrate: 9600
     bytesize: 8
     parity: N

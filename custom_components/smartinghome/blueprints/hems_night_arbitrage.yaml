@@ -15,10 +15,12 @@ blueprint:
   source_url: https://smartinghome.pl/blueprints/hems-night-arbitrage
   input:
     goodwe_device_id:
-      name: GoodWe Device ID
-      default: "02592f41265ac022d0c8b8aa99728b3e"
+      name: GoodWe Inverter
+      description: "Your inverter from the GoodWe integration"
       selector:
-        text:
+        device:
+          filter:
+            - integration: goodwe
     forecast_sensor:
       name: PV Forecast Tomorrow Sensor
       description: "Sensor with tomorrow's PV forecast (kWh)"
@@ -63,6 +65,11 @@ blueprint:
           step: 5
           unit_of_measurement: "%"
 
+variables:
+  forecast_sensor: !input forecast_sensor
+  soc_sensor: !input soc_sensor
+  soc_stop_threshold: !input soc_stop_threshold
+
 trigger:
   - platform: time
     at: "23:00:00"
@@ -86,8 +93,8 @@ action:
       title: "🌙 HEMS — Night Arbitrage Started"
       message: >-
         Night arbitrage started. Charging battery from grid at off-peak rate.
-        Forecast tomorrow: {{ states(!input forecast_sensor) }} kWh.
-        Will stop at SOC {{ !input soc_stop_threshold }}% or 06:00.
+        Forecast tomorrow: {{ states(forecast_sensor) }} kWh.
+        Will stop at SOC {{ soc_stop_threshold }}% or 06:00.
   - wait_for_trigger:
       - platform: numeric_state
         entity_id: !input soc_sensor
@@ -103,6 +110,6 @@ action:
   - service: notify.persistent_notification
     data:
       title: "🌙 HEMS — Night Arbitrage Complete"
-      message: "Night charge complete. SOC: {{ states(!input soc_sensor) }}%"
+      message: "Night charge complete. SOC: {{ states(soc_sensor) }}%"
 
 mode: single

@@ -25,21 +25,22 @@ blueprint:
           domain: sensor
     boiler_switch:
       name: Boiler Switch
-      default: switch.bojler_3800
       selector:
         entity:
           domain: switch
     ac_switch:
-      name: AC Switch
-      default: switch.klimatyzacja_socket_1
+      name: AC Switch (optional)
+      default: []
       selector:
         entity:
           domain: switch
     goodwe_device_id:
-      name: GoodWe Device ID
-      default: "02592f41265ac022d0c8b8aa99728b3e"
+      name: GoodWe Inverter
+      description: "Your inverter from the GoodWe integration"
       selector:
-        text:
+        device:
+          filter:
+            - integration: goodwe
 
 trigger:
   - platform: numeric_state

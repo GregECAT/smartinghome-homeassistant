@@ -11,11 +11,12 @@ blueprint:
   source_url: https://smartinghome.pl/blueprints/hems-morning-sell
   input:
     goodwe_device_id:
-      name: GoodWe Device ID
-      description: "Your GoodWe inverter device ID"
-      default: "02592f41265ac022d0c8b8aa99728b3e"
+      name: GoodWe Inverter
+      description: "Your inverter from the GoodWe integration"
       selector:
-        text:
+        device:
+          filter:
+            - integration: goodwe
     export_limit:
       name: Export Limit (W)
       description: "Maximum export power in Watts"
@@ -26,6 +27,9 @@ blueprint:
           max: 16000
           step: 1000
           unit_of_measurement: W
+
+variables:
+  export_limit: !input export_limit
 
 trigger:
   - platform: time
@@ -50,7 +54,7 @@ action:
     data:
       device_id: !input goodwe_device_id
       parameter: grid_export_limit
-      value: "{{ !input export_limit }}"
+      value: "{{ export_limit | int }}"
   - service: notify.persistent_notification
     data:
       title: "⚡ HEMS — Sell Mode"

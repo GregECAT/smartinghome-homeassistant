@@ -30,19 +30,18 @@ blueprint:
           domain: sensor
     boiler_switch:
       name: Boiler Switch
-      default: switch.bojler_3800
       selector:
         entity:
           domain: switch
     ac_switch:
-      name: AC Switch
-      default: switch.klimatyzacja_socket_1
+      name: AC Switch (optional)
+      default: []
       selector:
         entity:
           domain: switch
     socket2_switch:
-      name: Socket 2 Switch
-      default: switch.drugie_gniazdko
+      name: Socket 2 Switch (optional)
+      default: []
       selector:
         entity:
           domain: switch
@@ -71,10 +70,13 @@ action:
         sequence:
           - service: switch.turn_on
             target:
-              entity_id:
-                - !input boiler_switch
-                - !input ac_switch
-                - !input socket2_switch
+              entity_id: !input boiler_switch
+          - service: switch.turn_on
+            target:
+              entity_id: !input ac_switch
+          - service: switch.turn_on
+            target:
+              entity_id: !input socket2_switch
       - conditions:
           - condition: numeric_state
             entity_id: !input surplus_sensor
@@ -85,9 +87,10 @@ action:
         sequence:
           - service: switch.turn_on
             target:
-              entity_id:
-                - !input boiler_switch
-                - !input ac_switch
+              entity_id: !input boiler_switch
+          - service: switch.turn_on
+            target:
+              entity_id: !input ac_switch
       - conditions:
           - condition: numeric_state
             entity_id: !input surplus_sensor

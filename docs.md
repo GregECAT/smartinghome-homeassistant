@@ -198,11 +198,13 @@ sensor:
 | `goodwe.set_parameter: battery_charge_current` | Prąd ładowania baterii              | `"0"` = blokada, `"18.5"` = max                                         |
 | `goodwe.set_parameter: grid_export_limit`      | Export limit (poza GUI)             | `"0"`–`"16000"` W (string!)                                             |
 
-> **Device ID falownika:** `02592f41265ac022d0c8b8aa99728b3e`
+> **Device ID falownika:** w przykładach wpisz zamiast `ID_TWOJEGO_FALOWNIKA` ID swojego falownika — to końcówka adresu strony po `/config/devices/device/`, gdy otworzysz Ustawienia → Urządzenia i usługi → GoodWe → Twój falownik.
 
 ### 2.8 Rejestry Modbus RS485
 
-**Połączenie:** `/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_BG02YUXJ-if00-port0` | Slave 247 | 9600 baud | 8N1
+**Połączenie:** `/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_NUMER_ADAPTERA-if00-port0` | Slave 247 | 9600 baud | 8N1
+
+Nazwę portu swojego adaptera pokaże polecenie `ls /dev/serial/by-id/`.
 
 | Rejestr     | Encja HA                           | Opis               | Format                  | Uwagi                       |
 | ----------- | ---------------------------------- | ------------------ | ----------------------- | --------------------------- |
@@ -584,7 +586,7 @@ System HEMS G13+RCE v4 działa w **3 warstwach:**
 # Blokada ładowania baterii (tryb sprzedaży)
 action: goodwe.set_parameter
 data:
-  device_id: 02592f41265ac022d0c8b8aa99728b3e
+  device_id: ID_TWOJEGO_FALOWNIKA
   parameter: battery_charge_current
   value: "0"
 ```
@@ -593,7 +595,7 @@ data:
 # Przywrócenie ładowania baterii
 action: goodwe.set_parameter
 data:
-  device_id: 02592f41265ac022d0c8b8aa99728b3e
+  device_id: ID_TWOJEGO_FALOWNIKA
   parameter: battery_charge_current
   value: "18.5"
 ```
@@ -602,7 +604,7 @@ data:
 # Export limit (powyżej 10000 W — wymaga set_parameter)
 action: goodwe.set_parameter
 data:
-  device_id: 02592f41265ac022d0c8b8aa99728b3e
+  device_id: ID_TWOJEGO_FALOWNIKA
   parameter: grid_export_limit
   value: "16000"
 ```

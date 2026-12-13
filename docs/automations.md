@@ -88,6 +88,12 @@
 
 # gw_modbus_grid_export_enabled (47509) musi byc = 1 dla discharge
 
+#
+
+# ID_TWOJEGO_FALOWNIKA: wpisz ID swojego falownika — koncowka adresu strony po /config/devices/device/,
+
+# gdy otworzysz Ustawienia → Urzadzenia i uslugi → GoodWe → Twoj falownik
+
 # ============================================================================
 
 # ---- W4: GRID IMPORT GUARD ----
@@ -123,7 +129,7 @@
     actions:
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "0"
   - action: notify.mobile_app_iphone_henryk
@@ -167,7 +173,7 @@
     actions:
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
   - action: notify.mobile_app_iphone_henryk
@@ -200,7 +206,7 @@
     option: "general"
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: grid_export_limit
     value: "16000"
   - choose: - conditions: - condition: numeric_state
@@ -208,7 +214,7 @@
     below: 100
     sequence: - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5" - action: notify.mobile_app_iphone_henryk
     data:
@@ -219,7 +225,7 @@
     message: "RCE: {{ states('sensor.rce_sell_price') }} zl | SOC: {{ states('sensor.battery_state_of_charge') }}%"
     default: - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "0" - action: notify.mobile_app_iphone_henryk
     data:
@@ -243,12 +249,12 @@
     actions:
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: grid_export_limit
     value: "16000"
   - action: select.select_option
@@ -298,12 +304,12 @@
     actions:
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: grid_export_limit
     value: "16000"
   - action: select.select_option
@@ -338,7 +344,7 @@
     actions:
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
   - action: notify.mobile_app_iphone_henryk
@@ -370,7 +376,7 @@
     actions:
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "0"
     mode: single
@@ -412,7 +418,7 @@
     actions:
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
   - action: notify.mobile_app_iphone_henryk
@@ -446,7 +452,7 @@
     actions:
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "0"
   - action: notify.mobile_app_iphone_henryk
@@ -501,7 +507,7 @@
     actions:
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
   - action: switch.turn_on
@@ -546,7 +552,7 @@
     message: "NIE laduje z sieci. Tylko PV surplus."
     default: - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5" - action: notify.mobile_app_iphone_henryk
     data:
@@ -571,7 +577,7 @@
     actions:
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
   - action: notify.mobile_app_iphone_henryk
@@ -594,7 +600,7 @@
     {% if wd < 5 %}{{ (h >= 7 and h < 13) or (m in [1,2,3,10,11,12] and h >= 16 and h < 21) or (m in [4,5,6,7,8,9] and h >= 19 and h < 22) }}{% else %}false{% endif %}
     sequence: - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "0" - action: notify.mobile_app_iphone_henryk
     data:
@@ -624,7 +630,7 @@
     below: -200
     sequence: - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5" - action: notify.mobile_app_iphone_henryk
     data:
@@ -661,7 +667,7 @@
     below: -200
     sequence: - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5" - action: notify.mobile_app_iphone_henryk
     data:
@@ -703,7 +709,7 @@
     actions:
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
   - action: select.select_option
@@ -782,12 +788,12 @@
     actions:
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: grid_export_limit
     value: "0"
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
   - action: notify.mobile_app_iphone_henryk
@@ -827,7 +833,7 @@
     actions:
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: grid_export_limit
     value: "16000"
   - action: notify.mobile_app_iphone_henryk
@@ -1012,7 +1018,7 @@
     actions:
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
   - action: notify.mobile_app_iphone_henryk
@@ -1055,7 +1061,7 @@
     weekday: [mon, tue, wed, thu, fri]
     sequence: - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "0"
     mode: single
@@ -1371,7 +1377,7 @@
     below: 10
     sequence: - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5" - action: select.select_option
     target:
@@ -1399,7 +1405,7 @@
     value_template: "{{ states('sensor.ecowitt_uv_index_9747') | int(0) == 0 }}"
     sequence: - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5" - action: notify.mobile_app_iphone_henryk
     data:
@@ -1421,7 +1427,7 @@
     above: 0
     sequence: - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5" - action: notify.mobile_app_iphone_henryk
     data:
@@ -1441,7 +1447,7 @@
     below: 100
     sequence: - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5" - action: notify.mobile_app_iphone_henryk
     data:
@@ -1460,7 +1466,7 @@
     {% if m in [4,5,6,7,8,9] %}{{ h >= 13 and h < 19 }}{% else %}{{ h >= 13 and h < 16 }}{% endif %}
     sequence: - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5" - action: notify.mobile_app_iphone_henryk
     data:
@@ -1479,7 +1485,7 @@
     {% if m in [4,5,6,7,8,9] %}{{ h >= 13 and h < 19 }}{% else %}{{ h >= 13 and h < 16 }}{% endif %}
     sequence: - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5" - action: notify.mobile_app_iphone_henryk
     data:
@@ -1530,7 +1536,7 @@
     value: 100
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
   - action: select.select_option
@@ -1595,12 +1601,12 @@
     value: 1
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: grid_export_limit
     value: "16000"
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "0"
   - action: number.set_value
@@ -1652,7 +1658,7 @@
     option: "general"
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
   - action: input_boolean.turn_off
@@ -1699,12 +1705,12 @@
     option: "general"
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
   - action: goodwe.set_parameter
     data:
-    device_id: 02592f41265ac022d0c8b8aa99728b3e
+    device_id: ID_TWOJEGO_FALOWNIKA
     parameter: grid_export_limit
     value: "16000"
   - action: input_boolean.turn_off
