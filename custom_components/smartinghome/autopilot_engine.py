@@ -575,38 +575,40 @@ def _render_forecast(data: dict[str, Any]) -> str:
     return chr(10).join(lines) + chr(10)
 
 
+FULL_DAY_H = 20.0  # hours with data from which a day counts in the averages
+ASSUMED_LOAD_KWH = 15.0  # a day, before the ledger has a full one
+_HISTORY_COLUMNS = ("load_kwh", "pv_kwh", "import_kwh", "export_kwh")
+
+
+def _partial_day(day: dict[str, Any]) -> bool:
+    """Hours of the house are missing. Without a grid meter only the PV counter is read — it misses nothing."""
+    return day.get("load_kwh") is not None and day.get("coverage_h", 24.0) < FULL_DAY_H
+
+
+def _history_average(history: list[dict[str, Any]], key: str) -> float | None:
+    """kWh a day over the days with (nearly) all hours; None — not measured or no such day."""
+    values = [d[key] for d in history if d.get(key) is not None and not _partial_day(d)]
+    return sum(values) / len(values) if values else None
+
+
 def _render_energy_history(data: dict[str, Any]) -> str:
     """Render 3-day energy consumption history table for AI prompt."""
     history = data.get("energy_history_3d")
     if not history:
-        return "  Brak danych historycznych (Recorder niedostępny)"
+        return "  Brak danych historycznych (nie ma jeszcze zakończonej doby)"
 
-    lines = []
-    totals: dict[str, float] = {"load": 0, "pv": 0, "imp": 0, "exp": 0}
-    count = 0
+    def row(label: str, values: list[float | None], note: str = "") -> str:
+        cells = ("nie mierzone" if v is None else f"{v:6.1f} kWh" for v in values)
+        return f"  {label} | " + " | ".join(cells) + note
+
+    lines = ["  Data       | Zużycie dom | Produkcja PV | Import sieć  | Eksport"]
     for day in history:
-        d = day.get("date", "?")
-        load = float(day.get("load_kwh", 0))
-        pv = float(day.get("pv_kwh", 0))
-        imp = float(day.get("import_kwh", 0))
-        exp = float(day.get("export_kwh", 0))
-        lines.append(
-            f"  {d} | {load:6.1f} kWh | {pv:6.1f} kWh | {imp:6.1f} kWh | {exp:6.1f} kWh"
-        )
-        totals["load"] += load
-        totals["pv"] += pv
-        totals["imp"] += imp
-        totals["exp"] += exp
-        count += 1
-
-    if count > 0:
-        lines.append(
-            f"  Średnia:    | {totals['load']/count:6.1f} kWh | {totals['pv']/count:6.1f} kWh "
-            f"| {totals['imp']/count:6.1f} kWh | {totals['exp']/count:6.1f} kWh"
-        )
-
-    header = "  Data       | Zużycie dom | Produkcja PV | Import sieć  | Eksport"
-    return header + chr(10) + chr(10).join(lines)
+        note = f"  (niepełna doba: dane z {day['coverage_h']:.0f} h)" if _partial_day(day) else ""
+        lines.append(row(day.get("date", "?"), [day.get(k) for k in _HISTORY_COLUMNS], note))
+    averages = [_history_average(history, k) for k in _HISTORY_COLUMNS]
+    if any(v is not None for v in averages):
+        lines.append(row("Średnia:   ", averages))
+    return chr(10).join(lines)
 
 
 def _grid_state(watts: Any) -> str:
@@ -688,17 +690,25 @@ def _render_night_charging_logic(data: dict[str, Any], bat_cap_kwh: float) -> st
     soc = float(data.get("battery_soc", 0))
     usable_kwh = bat_cap_kwh * 0.9  # 90% usable (DOD 95% - min 5%)
 
-    # Estimate average daily consumption from history
-    history = data.get("energy_history_3d", [])
-    if history:
-        avg_load = sum(float(d.get("load_kwh", 0)) for d in history) / len(history)
+    # Average daily consumption from history
+    history = data.get("energy_history_3d") or []
+    avg_load = _history_average(history, "load_kwh")
+    if avg_load is None and history and all(d.get("load_kwh") is None for d in history):
+        # No grid meter: what the house leaves of the sun is unknown — no place is reserved for it
+        pv_surplus_tomorrow = 0.0
+        load_lines = ["  Średnie zużycie dzienne: nie mierzone — nadwyżki PV jutro nie da się policzyć"]
     else:
-        avg_load = 15.0  # default estimate
-
-    # Solar hours: assume ~10h of production (07:00-17:00)
-    # Load during solar hours is roughly 60% of daily
-    load_during_solar = avg_load * 0.6
-    pv_surplus_tomorrow = max(0.0, forecast_tomorrow - load_during_solar)
+        assumed = " (założenie — brak pełnej doby w historii)" if avg_load is None else ""
+        avg_load = ASSUMED_LOAD_KWH if avg_load is None else avg_load
+        # Solar hours: assume ~10h of production (07:00-17:00)
+        # Load during solar hours is roughly 60% of daily
+        load_during_solar = avg_load * 0.6
+        pv_surplus_tomorrow = max(0.0, forecast_tomorrow - load_during_solar)
+        load_lines = [
+            f"  Średnie zużycie dzienne: {avg_load:.1f} kWh{assumed}",
+            f"  Zużycie w godzinach słonecznych: ~{load_during_solar:.1f} kWh",
+            f"  Szacowana nadwyżka PV jutro: ~{pv_surplus_tomorrow:.1f} kWh",
+        ]
 
     # How much battery space to leave for PV surplus
     if forecast_tomorrow >= 8.0 and pv_surplus_tomorrow > 2.0:
@@ -717,9 +727,7 @@ def _render_night_charging_logic(data: dict[str, Any], bat_cap_kwh: float) -> st
         f"  Pojemność baterii: {bat_cap_kwh:.1f} kWh (usable: {usable_kwh:.1f} kWh)",
         f"  Aktualny SOC: {soc:.0f}%",
         f"  Prognoza PV jutro: {forecast_tomorrow:.1f} kWh",
-        f"  Średnie zużycie dzienne: {avg_load:.1f} kWh",
-        f"  Zużycie w godzinach słonecznych: ~{load_during_solar:.1f} kWh",
-        f"  Szacowana nadwyżka PV jutro: ~{pv_surplus_tomorrow:.1f} kWh",
+        *load_lines,
         "",
         "  ⚠️ UWAGA: Nadwyżka PV powyżej pojemności baterii = DARMOWY eksport do sieci!",
         "  Darmowe PV > nocny prąd za 0.63 PLN/kWh — zostaw miejsce w baterii!",

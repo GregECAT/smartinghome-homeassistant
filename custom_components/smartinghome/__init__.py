@@ -251,6 +251,7 @@ async def async_setup_entry(
     strategy_ctrl.set_inverter_brand(inverter_brand)
     strategy_ctrl.set_has_battery(has_battery(entry.data))
     strategy_ctrl.set_forecasters(coordinator.pv_forecaster, coordinator.load_forecaster)
+    strategy_ctrl.set_energy_ledger(coordinator.ledger)
     # Connection export limit / OSD priority before anything can write to the inverter
     await strategy_ctrl.refresh_grid_config(force=True)
     await strategy_ctrl.refresh_loads(force=True)

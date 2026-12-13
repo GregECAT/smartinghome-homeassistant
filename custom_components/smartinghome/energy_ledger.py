@@ -366,6 +366,21 @@ class EnergyLedger:
             })
         return out
 
+    def finished_days(self, before: date, count: int) -> list[dict[str, Any]]:
+        """KPIs of up to `count` finished days before this one, newest first (the panel's numbers)."""
+        out = []
+        for back in range(1, count + 1):
+            day = before - timedelta(days=back)
+            if not self.has_day(day):
+                continue
+            kpi = self.summarise(self.day(day))
+            measured = ("load_kwh", "import_kwh", "export_kwh")
+            if not any(kpi[k] for k in measured):
+                # No house uses 0 kWh in a whole day: nobody measures it (a dark day, PV ≈ 0)
+                kpi.update(dict.fromkeys(measured))
+            out.append({"date": day.isoformat(), **kpi})
+        return out
+
     def forecast_rows(self, before: date) -> list[tuple[date, float, float]]:
         """(day, morning PV forecast kWh, actual PV kWh) for finished days."""
         out = []
