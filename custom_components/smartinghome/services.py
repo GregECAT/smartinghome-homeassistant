@@ -57,6 +57,7 @@ from .license import LicenseManager
 from .cron_scheduler import AICronScheduler
 from .autopilot_engine import AutopilotEngine, build_autopilot_ai_prompt, DEFAULT_BATTERY_CAPACITY
 from .strategy_controller import StrategyController
+from .weather_sources import forecast_entity
 from .settings_io import (
     read_sync as _read_settings_io,
     write_async as _update_settings_file_io,
@@ -666,16 +667,9 @@ async def async_setup_services(
             "ems_mode": data.get("ems_mode"),
         }
 
-        # Try to get weather data (AccuWeather / weather.dom)
+        # Try to get weather data
         try:
-            weather_entity = hass.states.get("weather.dom")
-            if not weather_entity:
-                # Fallback priority
-                for wid in ("weather.home", "weather.accuweather", "weather.forecast_home"):
-                    weather_entity = hass.states.get(wid)
-                    if weather_entity:
-                        break
-
+            weather_entity = hass.states.get(forecast_entity(hass) or "")
             if weather_entity:
                 ai_data["weather_temp"] = weather_entity.attributes.get("temperature")
                 ai_data["weather_clouds"] = weather_entity.attributes.get("cloud_coverage")

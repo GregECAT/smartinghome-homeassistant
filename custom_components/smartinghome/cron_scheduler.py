@@ -23,6 +23,7 @@ from homeassistant.core import HomeAssistant
 
 from .ai_advisor import AIAdvisor, is_ai_error
 from .const import DOMAIN
+from .weather_sources import accuweather_sensors, forecast_entity
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -80,20 +81,21 @@ class AICronScheduler:
         # Try to get weather data from HA states
         weather_data = {}
         try:
-            weather_entity = self.hass.states.get("weather.dom")
+            weather_entity = self.hass.states.get(forecast_entity(self.hass) or "")
             if weather_entity:
                 weather_data["weather_temp"] = weather_entity.attributes.get("temperature")
                 weather_data["weather_clouds"] = weather_entity.attributes.get("cloud_coverage")
                 weather_data["weather_condition"] = weather_entity.state
-            realfeel = self.hass.states.get("sensor.dom_temperatura_realfeel")
-            if realfeel:
-                weather_data["weather_realfeel"] = realfeel.state
-            sun_hours = self.hass.states.get("sensor.dom_godziny_sloneczne_dzien_0")
-            if sun_hours:
-                weather_data["sun_hours_today"] = sun_hours.state
-            uv = self.hass.states.get("sensor.dom_indeks_uv_dzien_0")
-            if uv:
-                weather_data["uv_index"] = uv.state
+            accuweather = accuweather_sensors(self.hass)
+            today = (accuweather.get("days") or [{}])[0]
+            for key, entity_id in (
+                ("weather_realfeel", accuweather.get("realfeel")),
+                ("sun_hours_today", today.get("sun")),
+                ("uv_index", today.get("uv")),
+            ):
+                state = self.hass.states.get(entity_id) if entity_id else None
+                if state:
+                    weather_data[key] = state.state
         except Exception:
             pass
 

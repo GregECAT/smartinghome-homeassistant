@@ -90,7 +90,20 @@
           "inverter_temp": "🌡️ Temperatura falownika (°C)",
           "weather_temp": "🌤️ Temperatura zewnętrzna (°C)",
           "weather_humidity": "💧 Wilgotność (%)",
-          "weather_cloud_cover": "☁️ Zachmurzenie (%)"
+          "weather_cloud_cover": "☁️ Zachmurzenie (%)",
+          "local_temp": "🏠🌡️ Temperatura na zewnątrz — własna stacja (°C)",
+          "local_humidity": "🏠💧 Wilgotność — własna stacja (%)",
+          "local_wind_speed": "🏠💨 Prędkość wiatru — własna stacja (km/h)",
+          "local_rain_rate": "🏠🌧️ Intensywność deszczu — własna stacja (mm/h)",
+          "local_solar_radiation": "🏠☀️ Promieniowanie słoneczne — własna stacja (W/m²)",
+          "local_dewpoint": "🏠🌡️ Punkt rosy — własna stacja (°C)",
+          "local_uv_index": "🏠🔆 Indeks UV — własna stacja",
+          "local_solar_lux": "🏠💡 Natężenie światła — własna stacja (lx)",
+          "local_pressure": "🏠🌡️ Ciśnienie — własna stacja (hPa)",
+          "local_daily_rain": "🏠🌧️ Suma opadów dziś — własna stacja (mm)",
+          "local_wind_direction": "🏠🧭 Kierunek wiatru — własna stacja (°)",
+          "local_wind_gust": "🏠💨 Porywy wiatru — własna stacja (km/h)",
+          "local_feels_like": "🏠🌡️ Temperatura odczuwalna — własna stacja (°C)"
         }
       }
     },
@@ -184,7 +197,27 @@
           "inverter_temp": "🌡️ Temperatura falownika (°C)",
           "weather_temp": "🌤️ Temperatura zewnętrzna (°C)",
           "weather_humidity": "💧 Wilgotność (%)",
-          "weather_cloud_cover": "☁️ Zachmurzenie (%)"
+          "weather_cloud_cover": "☁️ Zachmurzenie (%)",
+          "local_temp": "🏠🌡️ Temperatura na zewnątrz — własna stacja (°C)",
+          "local_humidity": "🏠💧 Wilgotność — własna stacja (%)",
+          "local_wind_speed": "🏠💨 Prędkość wiatru — własna stacja (km/h)",
+          "local_rain_rate": "🏠🌧️ Intensywność deszczu — własna stacja (mm/h)",
+          "local_solar_radiation": "🏠☀️ Promieniowanie słoneczne — własna stacja (W/m²)",
+          "local_dewpoint": "🏠🌡️ Punkt rosy — własna stacja (°C)",
+          "local_uv_index": "🏠🔆 Indeks UV — własna stacja",
+          "local_solar_lux": "🏠💡 Natężenie światła — własna stacja (lx)",
+          "local_pressure": "🏠🌡️ Ciśnienie — własna stacja (hPa)",
+          "local_daily_rain": "🏠🌧️ Suma opadów dziś — własna stacja (mm)",
+          "local_wind_direction": "🏠🧭 Kierunek wiatru — własna stacja (°)",
+          "local_wind_gust": "🏠💨 Porywy wiatru — własna stacja (km/h)",
+          "local_feels_like": "🏠🌡️ Temperatura odczuwalna — własna stacja (°C)"
+        }
+      },
+      "ecowitt": {
+        "title": "🌦️ Ecowitt — własna stacja pogodowa",
+        "description": "Czujniki stacji znajdują się same, gdy w Home Assistant działa integracja Ecowitt. Inne czujniki wskażesz w „Mapowanie sensorów” (pola „własna stacja”).",
+        "data": {
+          "ecowitt_enabled": "🌦️ Korzystaj ze stacji Ecowitt"
         }
       },
       "inverter_brand": {

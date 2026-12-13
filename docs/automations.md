@@ -94,6 +94,10 @@
 
 # gdy otworzysz Ustawienia → Urzadzenia i uslugi → GoodWe → Twoj falownik
 
+# sensor.ecowitt_..._NR_STACJI: wpisz nazwy czujnikow swojej stacji pogodowej — znajdziesz je
+
+# w Ustawienia → Urzadzenia i uslugi → Encje; bez stacji usun wyzwalacze i warunki z tymi czujnikami
+
 # ============================================================================
 
 # ---- W4: GRID IMPORT GUARD ----
@@ -1353,13 +1357,13 @@
     at: "18:00:00"
   - id: sudden_cloud_cover
     trigger: numeric_state
-    entity_id: sensor.ecowitt_solar_radiation_9747
+    entity_id: sensor.ecowitt_solar_radiation_NR_STACJI
     below: 50
     for:
     minutes: 20
   - id: rain_started
     trigger: numeric_state
-    entity_id: sensor.ecowitt_rain_rate_9747
+    entity_id: sensor.ecowitt_rain_rate_NR_STACJI
     above: 0.5
     for:
     minutes: 5
@@ -1398,11 +1402,11 @@
     entity_id: sensor.battery_state_of_charge
     below: 60 - condition: or
     conditions: - condition: numeric_state
-    entity_id: sensor.ecowitt_solar_radiation_9747
+    entity_id: sensor.ecowitt_solar_radiation_NR_STACJI
     below: 200 - condition: numeric_state
-    entity_id: sensor.ecowitt_rain_rate_9747
+    entity_id: sensor.ecowitt_rain_rate_NR_STACJI
     above: 0 - condition: template
-    value_template: "{{ states('sensor.ecowitt_uv_index_9747') | int(0) == 0 }}"
+    value_template: "{{ states('sensor.ecowitt_uv_index_NR_STACJI') | int(0) == 0 }}"
     sequence: - action: goodwe.set_parameter
     data:
     device_id: ID_TWOJEGO_FALOWNIKA
@@ -1410,7 +1414,7 @@
     value: "18.5" - action: notify.mobile_app_telefon_1
     data:
     title: "🌥️ Pogoda slaba — priorytet bateria (10:00)"
-    message: "Radiacja: {{ states('sensor.ecowitt_solar_radiation_9747') }} W/m2 | SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_telefon_2
+    message: "Radiacja: {{ states('sensor.ecowitt_solar_radiation_NR_STACJI') }} W/m2 | SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_telefon_2
     data:
     title: "🌥️ Pogoda slaba — priorytet bateria (10:00)"
     message: "SOC: {{ states('sensor.battery_state_of_charge') }}%" - conditions: - condition: trigger
@@ -1421,9 +1425,9 @@
     conditions: - condition: numeric_state
     entity_id: sensor.pv_forecast_remaining_today_total
     below: 5 - condition: numeric_state
-    entity_id: sensor.ecowitt_solar_radiation_9747
+    entity_id: sensor.ecowitt_solar_radiation_NR_STACJI
     below: 150 - condition: numeric_state
-    entity_id: sensor.ecowitt_rain_rate_9747
+    entity_id: sensor.ecowitt_rain_rate_NR_STACJI
     above: 0
     sequence: - action: goodwe.set_parameter
     data:
@@ -1443,7 +1447,7 @@
     conditions: - condition: numeric_state
     entity_id: sensor.pv_forecast_remaining_today_total
     below: 3 - condition: numeric_state
-    entity_id: sensor.ecowitt_solar_radiation_9747
+    entity_id: sensor.ecowitt_solar_radiation_NR_STACJI
     below: 100
     sequence: - action: goodwe.set_parameter
     data:
@@ -1471,7 +1475,7 @@
     value: "18.5" - action: notify.mobile_app_telefon_1
     data:
     title: "☁️ Zachmurzenie — priorytet bateria!"
-    message: "Radiacja: {{ states('sensor.ecowitt_solar_radiation_9747') }} W/m2 | SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_telefon_2
+    message: "Radiacja: {{ states('sensor.ecowitt_solar_radiation_NR_STACJI') }} W/m2 | SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_telefon_2
     data:
     title: "☁️ Zachmurzenie — priorytet bateria!"
     message: "SOC: {{ states('sensor.battery_state_of_charge') }}%" - conditions: - condition: trigger
@@ -1490,7 +1494,7 @@
     value: "18.5" - action: notify.mobile_app_telefon_1
     data:
     title: "🌧️ Deszcz! Priorytet bateria!"
-    message: "{{ states('sensor.ecowitt_rain_rate_9747') }} mm/h | SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_telefon_2
+    message: "{{ states('sensor.ecowitt_rain_rate_NR_STACJI') }} mm/h | SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_telefon_2
     data:
     title: "🌧️ Deszcz! Priorytet bateria!"
     message: "SOC: {{ states('sensor.battery_state_of_charge') }}%"

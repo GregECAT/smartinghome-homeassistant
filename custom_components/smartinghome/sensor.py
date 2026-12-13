@@ -56,6 +56,7 @@ from .const import (
     ICON_TEMPERATURE,
 )
 from .coordinator import SmartingHomeCoordinator, build_sensor_map
+from .weather_sources import accuweather_sensors, forecast_entity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -613,7 +614,7 @@ class SmartingHomeSensorMapSensor(SensorEntity):
     _attr_has_entity_name = True
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_icon = "mdi:map-legend"
-    _unrecorded_attributes = frozenset({"entity_ids"})
+    _unrecorded_attributes = frozenset({"entity_ids", "accuweather"})
 
     def __init__(self, entry: ConfigEntry) -> None:
         """Initialize sensor map entity."""
@@ -641,8 +642,10 @@ class SmartingHomeSensorMapSensor(SensorEntity):
         return result
 
     def _build_attributes(self) -> dict[str, Any]:
-        """Resolved sensor map (see build_sensor_map) + integration entity_ids."""
+        """Resolved sensor map (see build_sensor_map) + weather + integration entity_ids."""
         attrs: dict[str, Any] = build_sensor_map(self.hass, self._entry.data)
+        attrs["weather_entity"] = forecast_entity(self.hass) or ""
+        attrs["accuweather"] = accuweather_sensors(self.hass)
         attrs["entity_ids"] = self._resolve_entity_ids()
         return attrs
 

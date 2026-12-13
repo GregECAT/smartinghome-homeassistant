@@ -131,6 +131,7 @@ from .load_forecast import LoadForecaster
 from .pv_forecast import PVForecaster
 from .settings_io import read_async as settings_read_async
 from .license import LicenseManager
+from .weather_sources import discover_station
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -259,7 +260,7 @@ def build_sensor_map(
             entity_id = resolve_sensor(hass, key, entity_id, brand_defaults.get(key, ""))
         result[key] = entity_id
     if hass is not None:
-        _discover_local_station(hass, result)
+        discover_station(hass, result)
     return result
 
 
@@ -281,40 +282,6 @@ def _inverter_asleep(hass: HomeAssistant) -> bool:
         return float(sun.attributes["elevation"]) < 5
     except (KeyError, TypeError, ValueError):
         return sun.state == "below_horizon"
-
-
-# Local weather station (Ecowitt) — entity id patterns per sensor_map key
-_LOCAL_STATION_PATTERNS: dict[str, str] = {
-    "local_temp": r"outdoor_temp(erature)?(_\w+)?$",
-    "local_humidity": r"outdoor_humidity(_\w+)?$",
-    "local_dewpoint": r"dew_?point(_\w+)?$",
-    "local_wind_speed": r"(?<!max_daily_)wind_speed(_\w+)?$",
-    "local_wind_gust": r"(?<!max_daily_)wind_gust(_\w+)?$",
-    "local_wind_direction": r"wind_direction(_\w+)?$",
-    "local_rain_rate": r"rain_rate(_\w+)?$",
-    "local_daily_rain": r"daily_rain(_\w+)?$",
-    "local_solar_radiation": r"solar_radiation(_\w+)?$",
-    "local_solar_lux": r"solar_lux(_\w+)?$",
-    "local_uv_index": r"uv_index(_\w+)?$",
-    "local_pressure": r"pressure_relative(_\w+)?$",
-    "local_feels_like": r"feels_like_temp(_\w+)?$",
-}
-
-
-def _discover_local_station(hass: HomeAssistant, result: dict[str, str]) -> None:
-    """Fill unmapped local_* keys with the Ecowitt station's entities (sensor.ecowitt_*)."""
-    import re
-
-    candidates = [e for e in hass.states.async_entity_ids("sensor") if e.startswith("sensor.ecowitt")]
-    if not candidates:
-        return
-    for key, pattern in _LOCAL_STATION_PATTERNS.items():
-        if result.get(key):
-            continue
-        rx = re.compile(r"^sensor\.ecowitt\w*?_" + pattern)
-        match = sorted(e for e in candidates if rx.search(e))
-        if match:
-            result[key] = match[0]
 
 
 def _safe_float(value: Any, default: float = 0.0) -> float:
@@ -551,8 +518,10 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             except Exception as ledger_err:  # noqa: BLE001 — never break the cycle
                 _LOGGER.warning("Energy ledger update failed: %s", ledger_err, exc_info=True)
 
-            # Read Ecowitt sensors if enabled
-            if self._ecowitt_enabled or self._sensor_map.get("local_solar_radiation") or self._sensor_map.get("local_temp"):
+            # Read the weather station, if there is one
+            if self._ecowitt_enabled or any(
+                self._sensor_map.get(k) for k in ("local_solar_radiation", "local_temp", "local_wind_speed")
+            ):
                 ecowitt = self._read_ecowitt_sensors()
                 computed.update(ecowitt)
 
@@ -685,7 +654,7 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _update_radiation_nowcast(self, raw: dict[str, Any], data: dict[str, Any]) -> None:
         """Local station irradiance vs the forecast for this hour → cloudiness right now.
 
-        The station's sensor reads its own way (WH90 on bobrek ≈ half of the
+        The station's sensor reads its own way (a WH90 ≈ half of the
         forecast GHI on a clear day), so its scale is learned: in hours when PV
         matches its forecast (clear sky), scale = measured / forecast irradiance.
         radiation_nowcast = (measured / forecast) / scale — 1.0 as forecast,

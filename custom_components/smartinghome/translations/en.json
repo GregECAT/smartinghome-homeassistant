@@ -66,7 +66,20 @@
           "battery_discharge_today": "⚡ Rozładowanie baterii dziś (kWh)",
           "voltage_l1": "⚡ Napięcie L1 (V)",
           "voltage_l2": "⚡ Napięcie L2 (V)",
-          "voltage_l3": "⚡ Napięcie L3 (V)"
+          "voltage_l3": "⚡ Napięcie L3 (V)",
+          "local_temp": "🏠🌡️ Outside Temp — Local Station (°C)",
+          "local_humidity": "🏠💧 Humidity — Local Station (%)",
+          "local_wind_speed": "🏠💨 Wind Speed — Local Station (km/h)",
+          "local_rain_rate": "🏠🌧️ Rain Rate — Local Station (mm/h)",
+          "local_solar_radiation": "🏠☀️ Solar Radiation — Local Station (W/m²)",
+          "local_dewpoint": "🏠🌡️ Dewpoint — Local Station (°C)",
+          "local_uv_index": "🏠🔆 UV Index — Local Station",
+          "local_solar_lux": "🏠💡 Solar Illuminance — Local Station (lx)",
+          "local_pressure": "🏠🌡️ Pressure — Local Station (hPa)",
+          "local_daily_rain": "🏠🌧️ Daily Rain — Local Station (mm)",
+          "local_wind_direction": "🏠🧭 Wind Direction — Local Station (°)",
+          "local_wind_gust": "🏠💨 Wind Gust — Local Station (km/h)",
+          "local_feels_like": "🏠🌡️ Feels Like — Local Station (°C)"
         }
       }
     },
@@ -137,7 +150,20 @@
           "battery_discharge_today": "⚡ Rozładowanie baterii dziś (kWh)",
           "voltage_l1": "⚡ Napięcie L1 (V)",
           "voltage_l2": "⚡ Napięcie L2 (V)",
-          "voltage_l3": "⚡ Napięcie L3 (V)"
+          "voltage_l3": "⚡ Napięcie L3 (V)",
+          "local_temp": "🏠🌡️ Outside Temp — Local Station (°C)",
+          "local_humidity": "🏠💧 Humidity — Local Station (%)",
+          "local_wind_speed": "🏠💨 Wind Speed — Local Station (km/h)",
+          "local_rain_rate": "🏠🌧️ Rain Rate — Local Station (mm/h)",
+          "local_solar_radiation": "🏠☀️ Solar Radiation — Local Station (W/m²)",
+          "local_dewpoint": "🏠🌡️ Dewpoint — Local Station (°C)",
+          "local_uv_index": "🏠🔆 UV Index — Local Station",
+          "local_solar_lux": "🏠💡 Solar Illuminance — Local Station (lx)",
+          "local_pressure": "🏠🌡️ Pressure — Local Station (hPa)",
+          "local_daily_rain": "🏠🌧️ Daily Rain — Local Station (mm)",
+          "local_wind_direction": "🏠🧭 Wind Direction — Local Station (°)",
+          "local_wind_gust": "🏠💨 Wind Gust — Local Station (km/h)",
+          "local_feels_like": "🏠🌡️ Feels Like — Local Station (°C)"
         }
       },
       "downgrade": {
@@ -145,6 +171,13 @@
         "description": "Uwaga! Po potwierdzeniu:\n• Licencja PRO zostanie usunięta\n• Integracja przejdzie na plan FREE\n• Funkcje PRO (AI, strategia pogodowa, alerty SMS/e-mail, raporty) zostaną wyłączone — funkcje, które instalacja miała w FREE przed wersją 1.71, zostają\n\nAby ponownie aktywować PRO, wpisz klucz w opcjach.",
         "data": {
           "confirm_downgrade": "✅ Tak, chcę przejść na plan FREE"
+        }
+      },
+      "ecowitt": {
+        "title": "🌦️ Ecowitt — Local Weather Station",
+        "description": "The sensors of the station are found on their own when an Ecowitt integration runs in Home Assistant. Other sensors can be chosen in “Sensor Mapping” (the “Local Station” fields).",
+        "data": {
+          "ecowitt_enabled": "🌦️ Use the Ecowitt station"
         }
       },
       "inverter_brand": {

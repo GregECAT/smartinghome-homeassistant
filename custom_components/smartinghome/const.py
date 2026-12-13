@@ -609,23 +609,6 @@ DEFAULT_SENSOR_MAP_SOFAR: Final = {
     "local_feels_like": "",
 }
 
-# ── Ecowitt WH90 defaults ──
-DEFAULT_ECOWITT_SENSOR_MAP: Final = {
-    "local_temp": "sensor.ecowitt_outdoor_temp_9747",
-    "local_humidity": "sensor.ecowitt_outdoor_humidity_9747",
-    "local_wind_speed": "sensor.ecowitt_wind_speed_9747",
-    "local_rain_rate": "sensor.ecowitt_rain_rate_9747",
-    "local_solar_radiation": "sensor.ecowitt_solar_radiation_9747",
-    "local_dewpoint": "sensor.ecowitt_dewpoint_9747",
-    "local_uv_index": "sensor.ecowitt_uv_index_9747",
-    "local_solar_lux": "sensor.ecowitt_solar_lux_9747",
-    "local_pressure": "sensor.ecowitt_pressure_relative",
-    "local_daily_rain": "sensor.ecowitt_daily_rain_9747",
-    "local_wind_direction": "sensor.ecowitt_wind_direction_9747",
-    "local_wind_gust": "sensor.ecowitt_wind_gust_9747",
-    "local_feels_like": "sensor.ecowitt_feels_like_temp_ch3",
-}
-
 # =============================================================================
 # Defaults
 # =============================================================================

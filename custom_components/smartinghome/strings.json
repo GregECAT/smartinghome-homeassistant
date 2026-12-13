@@ -221,9 +221,9 @@
       },
       "ecowitt": {
         "title": "🌦️ Ecowitt — Local Weather Station",
-        "description": "Enable Ecowitt integration to use local weather sensors for instant weather data. When enabled, Ecowitt sensors will be auto-mapped to the local weather sensor slots.",
+        "description": "The sensors of the station are found on their own when an Ecowitt integration runs in Home Assistant. Other sensors can be chosen in “Sensor Mapping” (the “Local Station” fields).",
         "data": {
-          "ecowitt_enabled": "🌦️ Enable Ecowitt Integration (local weather station)"
+          "ecowitt_enabled": "🌦️ Use the Ecowitt station"
         }
       },
       "inverter_brand": {

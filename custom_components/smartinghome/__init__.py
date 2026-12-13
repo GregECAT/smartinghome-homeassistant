@@ -185,6 +185,12 @@ async def async_setup_entry(
     except Exception as err:
         _LOGGER.debug("FREE registration skipped: %s", err)
 
+    # Weather station of the author's house, saved by the options of older versions
+    from .weather_sources import migrate as migrate_weather_station
+    own_data = migrate_weather_station(hass, entry.data)
+    if own_data is not None:
+        hass.config_entries.async_update_entry(entry, data=own_data)
+
     # ── Sofar sensor_map migration: sofar_ → sofarsolar_ ──
     # Users who configured before v1.54.0 have wrong entity prefix.
     inverter_brand = entry.data.get(CONF_INVERTER_BRAND, INVERTER_BRAND_GOODWE)

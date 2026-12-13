@@ -67,8 +67,8 @@ def test_wood_reminder():
 
 
 def test_push_recipients_heating_extra():
-    base = ["notify.mobile_app_iphone_grzegorz", "notify.mobile_app_iphone_henryk"]
-    extra = ["notify.mobile_app_iphone", "notify.mobile_app_sm_s931b", "notify.mobile_app_iphone_grzegorz"]
+    base = ["notify.mobile_app_telefon_1", "notify.mobile_app_telefon_2"]
+    extra = ["notify.mobile_app_iphone", "notify.mobile_app_sm_s931b", "notify.mobile_app_telefon_1"]
     assert hc.push_recipients(base, extra, True) == [*base, "notify.mobile_app_iphone", "notify.mobile_app_sm_s931b"]
     assert hc.push_recipients(base, extra, False) == extra    # push off in Smarting HOME: the heating's own only
     assert hc.push_recipients(base, [], True) == base

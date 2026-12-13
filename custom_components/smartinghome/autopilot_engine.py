@@ -527,7 +527,7 @@ def _render_ecowitt(data: dict[str, Any]) -> str:
     if not ecowitt:
         return ""
 
-    lines = ["\nLocal Weather Station (Ecowitt WH90):"]
+    lines = ["\nLocal Weather Station (Ecowitt):"]
     field_labels = {
         "solar_radiation": ("Solar Radiation", "W/m²"),
         "solar_lux": ("Solar Lux", "lx"),

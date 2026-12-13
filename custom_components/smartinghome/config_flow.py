@@ -52,7 +52,6 @@ from .const import (
     INVERTER_BRAND_SOFAR,
     INVERTER_BRAND_OTHER,
     INVERTER_BRAND_NONE,
-    DEFAULT_ECOWITT_SENSOR_MAP,
     LICENSE_MODE_FREE,
     LICENSE_MODE_PRO,
     TariffType,
@@ -619,21 +618,12 @@ class SmartingHomeOptionsFlow(config_entries.OptionsFlow):
     async def async_step_ecowitt(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Ecowitt integration toggle — applies default sensor map."""
+        """Ecowitt integration toggle — the station itself is found by weather_sources."""
         current = self._config_entry.data
 
         if user_input is not None:
             ecowitt_enabled = user_input.get(CONF_ECOWITT_ENABLED, False)
             new_data = {**current, CONF_ECOWITT_ENABLED: ecowitt_enabled}
-
-            if ecowitt_enabled:
-                # Auto-merge Ecowitt sensor defaults into sensor_map
-                sensor_map = dict(new_data.get(CONF_SENSOR_MAP, {}))
-                for key, entity in DEFAULT_ECOWITT_SENSOR_MAP.items():
-                    if not sensor_map.get(key):
-                        sensor_map[key] = entity
-                new_data[CONF_SENSOR_MAP] = sensor_map
-
             self.hass.config_entries.async_update_entry(
                 self._config_entry, data=new_data
             )

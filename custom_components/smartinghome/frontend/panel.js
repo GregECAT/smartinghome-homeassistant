@@ -387,6 +387,17 @@ class SmartingHomePanel extends HTMLElement {
     }
   }
   _s(id) { return id && this._hass?.states[id] ? this._hass.states[id].state : null; }
+  // Weather of this house — the entities are found by the backend (weather_sources.py)
+  _station(reading) { return this._n(this._m(`local_${reading}`)); }  // own weather station; null = no data
+  _weather() { return this._hass?.states?.[this._m('weather_entity')] || null; }
+  _accuweather() {  // {realfeel, days: [{sun, uv, realfeel_max, condition, wind}]} — values, null = no data
+    const value = (id) => { const v = this._s(id); return v === 'unavailable' || v === 'unknown' ? null : v; };
+    const ids = this._m('accuweather') || {};
+    return {
+      realfeel: value(ids.realfeel),
+      days: (ids.days || []).map(day => Object.fromEntries(Object.entries(day).map(([k, id]) => [k, value(id)]))),
+    };
+  }
   // RCE PSE can publish gross prices (× 1.23) and PLN/kWh; the panel works with the
   // market price in PLN/MWh. Gross mode: the prosumer sensor equals the price itself.
   _rceScale() {
@@ -3439,7 +3450,7 @@ class SmartingHomePanel extends HTMLElement {
       const d = new Date(now); d.setDate(d.getDate() + i);
       dayNames.push(d.toLocaleDateString('pl-PL', { weekday: 'short' }));
     }
-    const s = (id) => this._hass.states[id]?.state;
+    const accuDays = this._accuweather().days;
     // Real max/min temperature from the weather entity's daily forecast (the AccuWeather
     // day sensors only carry RealFeel, which in the sun reads 3–4 °C above the air temperature)
     this._loadDailyWeatherForecast();
@@ -3449,15 +3460,11 @@ class SmartingHomePanel extends HTMLElement {
     daily.forEach(f => { if (f.datetime) byDay[dayKey(new Date(f.datetime))] = f; });
     const cards = [];
     for (let i = 0; i < 5; i++) {
-      const sun = s(`sensor.dom_godziny_sloneczne_dzien_${i}`);
-      const uv = s(`sensor.dom_indeks_uv_dzien_${i}`);
-      const feel = s(`sensor.dom_maksymalna_temperatura_realfeel_dzien_${i}`);
+      const { sun, uv, realfeel_max: feel, condition: cond, wind } = accuDays[i] || {};
       const day = new Date(now); day.setDate(day.getDate() + i);
       const fc = byDay[dayKey(day)];
       const temp = fc?.temperature ?? feel;
       const tempLow = fc?.templow;
-      const cond = s(`sensor.dom_warunki_pogodowe_dzien_${i}`);
-      const wind = s(`sensor.dom_predkosc_wiatru_dzien_${i}`);
       if (!sun && !temp) continue;
       const emoji = conditionEmoji(cond);
       const uvColor = parseInt(uv) >= 6 ? '#e74c3c' : parseInt(uv) >= 3 ? '#f39c12' : '#2ecc71';
@@ -3487,8 +3494,7 @@ class SmartingHomePanel extends HTMLElement {
   _loadDailyWeatherForecast() {
     // weather/subscribe_forecast — first message is the current daily forecast; refreshed every 30 min
     if (!this._hass?.connection || (this._dailyWeatherTs && Date.now() - this._dailyWeatherTs < 1800000)) return;
-    const entity = ['weather.dom', 'weather.home', 'weather.forecast_home', 'weather.forecast_dom']
-      .find(e => this._hass.states[e]) || Object.keys(this._hass.states).find(k => k.startsWith('weather.'));
+    const entity = this._m('weather_entity');
     if (!entity) return;
     this._dailyWeatherTs = Date.now();
     let unsub = null;
@@ -3499,6 +3505,44 @@ class SmartingHomePanel extends HTMLElement {
     }, { type: 'weather/subscribe_forecast', entity_id: entity, forecast_type: 'daily' })
       .then(u => { unsub = u; if (this._dailyWeather) { u(); unsub = null; } })
       .catch(() => { this._dailyWeatherTs = Date.now() - 1500000; });
+  }
+
+  _renderOverviewWeather() {
+    // The own station when it has data, else the forecast of this house
+    const temp = this._settings.ecowitt_enabled ? this._station('temp') : null;
+    const cloudLabel = this.shadowRoot.querySelector('#v-clouds')?.closest('.summary-item')?.querySelector('.si-label');
+    if (cloudLabel) cloudLabel.textContent = temp !== null ? '💧 Wilgotność' : '☁️ Zachmurzenie';  // a station sees no clouds
+    if (temp !== null) {
+      const humidity = this._station('humidity');
+      this._setText("v-weather", `${Math.round(temp)}°C`);
+      this._setText("v-clouds", humidity !== null ? `${humidity}%` : "—%");
+      return;
+    }
+    const forecast = this._weather()?.attributes;
+    if (forecast) {
+      const clouds = forecast.cloud_coverage ?? forecast.humidity;
+      this._setText("v-weather", forecast.temperature != null ? `${Math.round(forecast.temperature)}°C` : "");
+      this._setText("v-clouds", clouds != null ? `${Math.round(clouds)}%` : "—%");
+    } else {
+      const wt = this._nm("weather_temp");
+      this._setText("v-weather", wt !== null ? `${wt.toFixed(0)}°C` : "");
+      this._setText("v-clouds", this._fm("weather_cloud_cover", 0) + "%");
+    }
+  }
+
+  _renderEnergyWeather() {
+    const forecast = this._weather(), accu = this._accuweather(), today = accu.days[0] || {};
+    if (forecast) {
+      this._setText("v-energy-temp", `${forecast.attributes?.temperature ?? '—'}°C`);
+      this._setText("v-energy-clouds", `${forecast.attributes?.cloud_coverage ?? '—'}%`);
+      this._setText("v-energy-condition", forecast.state || '—');
+    }
+    const wind = today.wind || forecast?.attributes?.wind_speed;
+    const ms = isNaN(parseFloat(wind)) ? '' : ` (${(parseFloat(wind) / 3.6).toFixed(1)} m/s)`;
+    this._setText("v-energy-wind", wind ? `${wind} km/h${ms}` : '—');
+    this._setText("v-energy-realfeel", `${accu.realfeel || '—'}°C`);
+    this._setText("v-energy-sunhours", `${today.sun || '—'} h`);
+    this._setText("v-energy-uv", today.uv || '—');
   }
 
   _updateEcowittCard() {
@@ -3512,26 +3556,19 @@ class SmartingHomePanel extends HTMLElement {
       return;
     }
 
-    const s = (id) => {
-      const st = this._hass.states[id];
-      return (st && st.state !== 'unknown' && st.state !== 'unavailable') ? st.state : null;
-    };
-    const n = (id) => { const v = parseFloat(s(id)); return isNaN(v) ? null : v; };
-
-    // Read Ecowitt sensors directly from HA states
-    const temp = n('sensor.ecowitt_outdoor_temp_9747');
-    const feelsLike = n('sensor.ecowitt_feels_like_temp_ch3');
-    const humidity = n('sensor.ecowitt_outdoor_humidity_9747');
-    const dewpoint = n('sensor.ecowitt_dewpoint_9747');
-    const wind = n('sensor.ecowitt_wind_speed_9747');
-    const gust = n('sensor.ecowitt_wind_gust_9747');
-    const windDir = n('sensor.ecowitt_wind_direction_9747');
-    const rainRate = n('sensor.ecowitt_rain_rate_9747');
-    const dailyRain = n('sensor.ecowitt_daily_rain_9747');
-    const solar = n('sensor.ecowitt_solar_radiation_9747');
-    const lux = n('sensor.ecowitt_solar_lux_9747');
-    const uv = n('sensor.ecowitt_uv_index_9747');
-    const pressure = n('sensor.ecowitt_pressure_relative');
+    const temp = this._station('temp');
+    const feelsLike = this._station('feels_like');
+    const humidity = this._station('humidity');
+    const dewpoint = this._station('dewpoint');
+    const wind = this._station('wind_speed');
+    const gust = this._station('wind_gust');
+    const windDir = this._station('wind_direction');
+    const rainRate = this._station('rain_rate');
+    const dailyRain = this._station('daily_rain');
+    const solar = this._station('solar_radiation');
+    const lux = this._station('solar_lux');
+    const uv = this._station('uv_index');
+    const pressure = this._station('pressure');
 
     const windDirLabel = (deg) => {
       if (deg === null) return '';
@@ -3936,21 +3973,19 @@ class SmartingHomePanel extends HTMLElement {
   _detectEcowittSensors() {
     const statusEl = this.shadowRoot.getElementById('ecowitt-detect-status');
     if (!statusEl || !this._hass?.states) return;
-    const sensors = [
-      'sensor.ecowitt_outdoor_temp_9747',
-      'sensor.ecowitt_outdoor_humidity_9747',
-      'sensor.ecowitt_wind_speed_9747',
-      'sensor.ecowitt_solar_radiation_9747',
-    ];
-    const found = sensors.filter(s => this._hass.states[s] && this._hass.states[s].state !== 'unavailable');
-    if (found.length >= 3) {
-      statusEl.innerHTML = '✅ <strong>Wykryto stację WH90</strong> — ' + found.length + '/4 główne sensory aktywne';
+    const main = ['temp', 'humidity', 'wind_speed', 'solar_radiation'];
+    const active = main.filter(r => this._station(r) !== null).length;
+    if (active >= 3) {
+      statusEl.innerHTML = `✅ <strong>Wykryto stację</strong> — ${active}/4 główne czujniki aktywne`;
       statusEl.style.color = '#2ecc71';
-    } else if (found.length > 0) {
-      statusEl.innerHTML = '⚠️ Częściowo wykryto — ' + found.length + '/4 sensory';
+    } else if (active > 0) {
+      statusEl.innerHTML = `⚠️ Częściowo wykryto — ${active}/4 czujniki`;
+      statusEl.style.color = '#f39c12';
+    } else if (main.some(r => this._hass.states[this._m(`local_${r}`)])) {
+      statusEl.innerHTML = '⚠️ Stacja jest w Home Assistant, ale nie przesyła danych. Sprawdź jej zasilanie i bramkę.';
       statusEl.style.color = '#f39c12';
     } else {
-      statusEl.innerHTML = '❌ Nie wykryto sensorów Ecowitt. Zainstaluj integrację <strong>Ecowitt Local</strong> w HA.';
+      statusEl.innerHTML = '❌ Nie wykryto stacji. Zainstaluj w HA integrację <strong>Ecowitt</strong> albo wskaż czujniki innej stacji: Ustawienia → Urządzenia i usługi → Smarting HOME → Konfiguruj → Mapowanie sensorów.';
       statusEl.style.color = '#e74c3c';
     }
   }
@@ -4121,13 +4156,10 @@ class SmartingHomePanel extends HTMLElement {
     // Otherwise, input fields are empty (0) and auto-save would overwrite real data
     if (!this._windDataLoaded) return;
 
-    const n = (id) => { const st = this._hass.states[id]; return (st && st.state !== 'unknown' && st.state !== 'unavailable') ? parseFloat(st.state) : null; };
-
-    const wind = n('sensor.ecowitt_wind_speed_9747');
-    const gust = n('sensor.ecowitt_wind_gust_9747');
-    const windDir = n('sensor.ecowitt_wind_direction_9747');
-    const temp = n('sensor.ecowitt_outdoor_temp_9747');
-    const pressure = n('sensor.ecowitt_pressure_relative');
+    const wind = this._station('wind_speed');
+    const gust = this._station('wind_gust');
+    const windDir = this._station('wind_direction');
+    const measured = wind !== null;  // without an anemometer nothing is known — not a calm
 
     const windDirLabel = (deg) => {
       if (deg === null) return '—';
@@ -4142,10 +4174,10 @@ class SmartingHomePanel extends HTMLElement {
     this._setText('wind-speed-ms', wind !== null ? (wind / 3.6).toFixed(1) + ' m/s' : '');
     this._setText('wind-gust-val', gust !== null ? gust.toFixed(1) : '—');
     this._setText('wind-gust-ms', gust !== null ? '(' + (gust / 3.6).toFixed(1) + ' m/s)' : '');
-    this._setText('wind-beaufort-name', `${beaufort.icon} ${beaufort.name}`);
+    this._setText('wind-beaufort-name', measured ? `${beaufort.icon} ${beaufort.name}` : 'brak danych');
     const bfEl = this.shadowRoot.getElementById('wind-beaufort-name');
-    if (bfEl) bfEl.style.color = beaufort.color;
-    this._setText('wind-beaufort-scale', `${beaufort.scale} Bft`);
+    if (bfEl) bfEl.style.color = measured ? beaufort.color : '#64748b';
+    this._setText('wind-beaufort-scale', measured ? `${beaufort.scale} Bft` : '');
 
     // Direction + compass
     this._setText('wind-dir-val', windDir !== null ? `${windDir}° ${windDirLabel(windDir)}` : '—');
@@ -4159,19 +4191,22 @@ class SmartingHomePanel extends HTMLElement {
     const cutIn = t.cut_in;
     const instantPower = this._windCurve(windMs, t) * t.count;
 
-    this._setText('wind-instant-power', instantPower >= 1000 ? `${(instantPower / 1000).toFixed(2)} kW` : `${Math.round(instantPower)} W`);
+    this._setText('wind-instant-power', !measured ? '— W' : instantPower >= 1000 ? `${(instantPower / 1000).toFixed(2)} kW` : `${Math.round(instantPower)} W`);
     const powerBar = this.shadowRoot.getElementById('wind-power-bar-fill');
     if (powerBar) {
       const pct = Math.min(100, (instantPower / nominalPower) * 100);
       powerBar.style.width = `${pct}%`;
       powerBar.style.background = pct > 80 ? 'linear-gradient(90deg, #2ecc71, #27ae60)' : pct > 40 ? 'linear-gradient(90deg, #f7b731, #f39c12)' : 'linear-gradient(90deg, #e74c3c, #c0392b)';
     }
-    this._setText('wind-power-pct', `${Math.min(100, (instantPower / nominalPower * 100)).toFixed(0)}%`);
+    this._setText('wind-power-pct', measured ? `${Math.min(100, (instantPower / nominalPower * 100)).toFixed(0)}%` : '—');
 
     // Operating status
     const statusEl = this.shadowRoot.getElementById('wind-turbine-status');
     if (statusEl) {
-      if (windMs < cutIn) {
+      if (!measured) {
+        statusEl.textContent = 'Brak danych z wiatromierza';
+        statusEl.style.color = '#64748b';
+      } else if (windMs < cutIn) {
         statusEl.textContent = '⏸️ Poniżej progu startu';
         statusEl.style.color = '#e74c3c';
       } else if (windMs >= cutIn && instantPower < nominalPower) {
@@ -4198,7 +4233,8 @@ class SmartingHomePanel extends HTMLElement {
       this._applyWindHistData();
       return;
     }
-    if (!this._hass) return;
+    const entity = this._m('local_wind_speed');
+    if (!this._hass || !entity) return;
 
     const subtitleEl = this.shadowRoot.getElementById('wind-monthly-subtitle');
     if (subtitleEl) subtitleEl.textContent = '⏳ Pobieranie danych historycznych z Recorder...';
@@ -4213,14 +4249,14 @@ class SmartingHomePanel extends HTMLElement {
         type: 'recorder/statistics_during_period',
         start_time: start.toISOString(),
         end_time: now.toISOString(),
-        statistic_ids: ['sensor.ecowitt_wind_speed_9747'],
+        statistic_ids: [entity],
         period: 'hour',
         types: ['mean'],
       });
 
-      const arr = stats['sensor.ecowitt_wind_speed_9747'] || [];
+      const arr = stats[entity] || [];
       if (arr.length === 0) {
-        console.warn('Smarting HOME Wind: No Recorder data found for ecowitt_wind_speed_9747');
+        console.warn('Smarting HOME Wind: No Recorder data found for', entity);
         this._windHistData = null;
         if (subtitleEl) subtitleEl.textContent = 'Brak danych historycznych — wyświetlam profil szacunkowy dla Polski.';
         this._applyWindHistData();
@@ -4260,7 +4296,7 @@ class SmartingHomePanel extends HTMLElement {
       this._windHistFetchedAt = Date.now();
       console.log(`Smarting HOME Wind: Loaded ${arr.length} hourly records from ${daysCollected} days, avg ${overallAvgKmh.toFixed(1)} km/h`);
 
-      if (subtitleEl) subtitleEl.textContent = `Na podstawie rzeczywistych danych z Ecowitt WH90 (${daysCollected} dni pomiarów).`;
+      if (subtitleEl) subtitleEl.textContent = `Na podstawie rzeczywistych danych z własnej stacji pogodowej (${daysCollected} dni pomiarów).`;
 
       this._applyWindHistData();
     } catch (e) {
@@ -4294,8 +4330,7 @@ class SmartingHomePanel extends HTMLElement {
       dataSource = 'średnia historyczna';
       daysInfo = ` (${this._windHistData.daysCollected} dni)`;
     } else {
-      const st = this._hass?.states?.['sensor.ecowitt_wind_speed_9747'];
-      userWindKmh = st && !isNaN(parseFloat(st.state)) ? parseFloat(st.state) : 0;
+      userWindKmh = this._station('wind_speed') ?? 0;
     }
     const userHub = this._windHub(userWindKmh / 3.6, t);
     const calendarKwh = sum && sum.total_days >= 30 ? sum.annual_kwh_est : null;
@@ -4683,19 +4718,16 @@ class SmartingHomePanel extends HTMLElement {
   }
 
   _updateWindCalendarToday() {
-    // Update today's live card from Ecowitt sensor data
-    if (!this._hass?.states) return;
-    const n = (id) => {
-      const st = this._hass.states[id];
-      return (st && st.state !== 'unknown' && st.state !== 'unavailable') ? parseFloat(st.state) : null;
-    };
     const td = this._windToday;
     if (!td) return;
-    this._setText('wc-today-samples', `${td.hours || 0} h`);
-    this._setText('wc-today-avgwind', `${(td.avg_wind_kmh || 0).toFixed(1)} km/h`);
-    this._setText('wc-today-kwh', (td.est_kwh || 0).toFixed(2));
-    this._setText('wc-today-revenue', `${(td.est_revenue || 0).toFixed(2)} zł`);
-    this._setText('wc-today-productive', td.productive_hours > 0 ? `✅ ${td.productive_hours} h` : '⏸️ Nie');
+    const measured = td.hours > 0;  // hours of today with a wind reading
+    this._setText('wind-daily-est', measured ? `${(td.est_kwh || 0).toFixed(2)} kWh` : '— kWh');
+    this._setText('wind-daily-revenue', measured ? `${(td.est_revenue || 0).toFixed(2)} zł` : '— zł');
+    this._setText('wc-today-samples', measured ? `${td.hours} h` : 'brak danych');
+    this._setText('wc-today-avgwind', measured ? `${(td.avg_wind_kmh || 0).toFixed(1)} km/h` : '—');
+    this._setText('wc-today-kwh', measured ? (td.est_kwh || 0).toFixed(2) : '—');
+    this._setText('wc-today-revenue', measured ? `${(td.est_revenue || 0).toFixed(2)} zł` : '—');
+    this._setText('wc-today-productive', !measured ? '—' : td.productive_hours > 0 ? `✅ ${td.productive_hours} h` : '⏸️ Nie');
   }
 
   async _loadWindToday() {
@@ -4704,8 +4736,6 @@ class SmartingHomePanel extends HTMLElement {
     try {
       const r = await this._hass.connection.sendMessagePromise({ type: 'smartinghome/wind/today' });
       this._windToday = r.today;
-      this._setText('wind-daily-est', `${(r.today.est_kwh || 0).toFixed(2)} kWh`);
-      this._setText('wind-daily-revenue', `${(r.today.est_revenue || 0).toFixed(2)} zł`);
       this._updateWindCalendarToday();
     } catch (e) { /* backend not ready */ }
   }
@@ -5460,9 +5490,11 @@ class SmartingHomePanel extends HTMLElement {
     const fcstTmrw = this._shN("pv_forecast_tomorrow_total") ?? fsSum("sensor.energy_production_tomorrow", "sensor.energy_production_tomorrow_2");
     const fcstRem = this._shN("pv_forecast_remaining_today_total") ?? fsSum("sensor.energy_production_today_remaining", "sensor.energy_production_today_remaining_2");
     const fcstToday = this._shN("pv_forecast_today_total") ?? fsSum("sensor.energy_production_today", "sensor.energy_production_today_2");
-    const radiation = parseFloat(this._s("sensor.ecowitt_solar_radiation_9747") || "0");
-    const rainRate = parseFloat(this._s("sensor.ecowitt_rain_rate_9747") || "0");
-    const uvIndex = parseFloat(this._s("sensor.ecowitt_uv_index_9747") || "0");
+    const radiation = this._station("solar_radiation");
+    const rainRate = this._station("rain_rate");
+    const uvIndex = this._station("uv_index");
+    const darkerThan = (limit) => radiation !== null && radiation < limit;  // a missing reading is not darkness
+    const radiationText = radiation !== null ? `${radiation.toFixed(0)} W/m²` : "brak danych";
 
     // Device states
     const loads = this._loads;
@@ -5729,24 +5761,24 @@ class SmartingHomePanel extends HTMLElement {
     this._setText("hac-p5-fcst", `${fcstToday.toFixed(1)} kWh`);
     this._setText("hac-p5-soc", `${soc}%`);
 
-    setStatus("hac-pp-1000-st", hour >= 10 && hour < 11 && soc < 60 && radiation < 200 ? "on" : (hour < 10 ? "wait" : "off"));
-    this._setText("hac-p10-rad", `${radiation.toFixed(0)} W/m²`);
-    this._setText("hac-p10-uv", uvIndex.toFixed(1));
+    setStatus("hac-pp-1000-st", hour >= 10 && hour < 11 && soc < 60 && darkerThan(200) ? "on" : (hour < 10 ? "wait" : "off"));
+    this._setText("hac-p10-rad", radiationText);
+    this._setText("hac-p10-uv", uvIndex !== null ? uvIndex.toFixed(1) : "brak danych");
 
     setStatus("hac-pp-1330-st", !isSummer && hour >= 13 && hour < 14 && min >= 30 && soc < 80 && fcstRem < 5 ? "on" : (!isSummer && hour < 14 ? "wait" : "off"));
     this._setText("hac-p13-rem", `${fcstRem.toFixed(1)} kWh`);
     this._setText("hac-p13-soc", `${soc}%`);
 
-    setStatus("hac-pp-1800-st", isSummer && hour >= 18 && hour < 19 && soc < 70 && radiation < 100 ? "on" : (isSummer && hour < 19 ? "wait" : "off"));
-    this._setText("hac-p18-rad", `${radiation.toFixed(0)} W/m²`);
+    setStatus("hac-pp-1800-st", isSummer && hour >= 18 && hour < 19 && soc < 70 && darkerThan(100) ? "on" : (isSummer && hour < 19 ? "wait" : "off"));
+    this._setText("hac-p18-rad", radiationText);
     this._setText("hac-p18-soc", `${soc}%`);
 
-    setStatus("hac-pp-cloud-st", radiation < 50 && soc < 70 && hour >= 8 && hour < 18 ? "on" : "off");
-    this._setText("hac-pc-rad", `${radiation.toFixed(0)} W/m²`);
+    setStatus("hac-pp-cloud-st", darkerThan(50) && soc < 70 && hour >= 8 && hour < 18 ? "on" : "off");
+    this._setText("hac-pc-rad", radiationText);
     this._setText("hac-pc-pv", this._pw(pvPower));
 
     setStatus("hac-pp-rain-st", rainRate > 0.5 && soc < 70 ? "on" : "off");
-    this._setText("hac-pr-rain", `${rainRate.toFixed(1)} mm/h`);
+    this._setText("hac-pr-rain", rainRate !== null ? `${rainRate.toFixed(1)} mm/h` : "brak danych");
     this._setText("hac-pr-pv", this._pw(pvPower));
 
     // ═══ OTHER ═══
@@ -8842,37 +8874,7 @@ class SmartingHomePanel extends HTMLElement {
       this._setText("v-selfcons", pct(k?.self_consumption_pct));
     }
 
-    // Weather — prefer Ecowitt if enabled, then auto-discover weather entity
-    if (this._settings.ecowitt_enabled && this._hass?.states?.['sensor.ecowitt_outdoor_temp_9747']) {
-      const ecoTemp = this._n('sensor.ecowitt_outdoor_temp_9747');
-      const ecoHumid = this._n('sensor.ecowitt_outdoor_humidity_9747');
-      this._setText("v-weather", ecoTemp != null ? `${Math.round(ecoTemp)}°C` : "");
-      this._setText("v-clouds", ecoHumid != null ? `${ecoHumid}%` : "—%");
-      // Update v-clouds label to 'Wilgotność' since Ecowitt doesn't have cloud%
-      const cloudLabel = this.shadowRoot.querySelector('#v-clouds')?.closest('.summary-item')?.querySelector('.si-label');
-      if (cloudLabel) cloudLabel.textContent = '💧 Wilgotność';
-    } else {
-      const weatherPriority = ["weather.dom", "weather.home", "weather.accuweather", "weather.forecast_home", "weather.openweathermap"];
-      let weatherState = null;
-      for (const we of weatherPriority) {
-        if (this._hass?.states[we]) { weatherState = this._hass.states[we]; break; }
-      }
-      if (!weatherState && this._hass?.states) {
-        const wk = Object.keys(this._hass.states).find(k => k.startsWith('weather.'));
-        if (wk) weatherState = this._hass.states[wk];
-      }
-      if (weatherState) {
-        const wTemp = weatherState.attributes?.temperature;
-        const wHumid = weatherState.attributes?.humidity;
-        const wCloud = weatherState.attributes?.cloud_coverage;
-        this._setText("v-weather", wTemp != null ? `${Math.round(wTemp)}°C` : "");
-        this._setText("v-clouds", wCloud != null ? `${Math.round(wCloud)}%` : (wHumid != null ? `${Math.round(wHumid)}%` : "—%"));
-      } else {
-        const wt = this._nm("weather_temp");
-        this._setText("v-weather", wt !== null ? `${wt.toFixed(0)}°C` : "");
-        this._setText("v-clouds", this._fm("weather_cloud_cover", 0) + "%");
-      }
-    }
+    this._renderOverviewWeather();
 
     // Animated flows
     const pvSurplus = pv > load && pv > 10;
@@ -9310,35 +9312,8 @@ class SmartingHomePanel extends HTMLElement {
     this._setText("v-forecast-today-tab", ftoday !== null ? `${ftoday.toFixed(1)} kWh` : "— kWh");
     this._setText("v-forecast-tomorrow-tab", ftomor !== null ? `${ftomor.toFixed(1)} kWh` : "— kWh");
     
-    // AccuWeather data for Energy tab
-    const wEntity = this._hass?.states?.["weather.dom"] || this._hass?.states?.["weather.forecast_dom"];
-    if (wEntity) {
-      this._setText("v-energy-temp", `${wEntity.attributes?.temperature ?? '—'}°C`);
-      this._setText("v-energy-clouds", `${wEntity.attributes?.cloud_coverage ?? '—'}%`);
-      this._setText("v-energy-condition", wEntity.state || '—');
-      const windSpeed = this._s("sensor.dom_predkosc_wiatru_dzien_0")
-        || wEntity.attributes?.wind_speed;
-      if (windSpeed) {
-        const wsNum = parseFloat(windSpeed);
-        const msVal = !isNaN(wsNum) ? ` (${(wsNum / 3.6).toFixed(1)} m/s)` : '';
-        this._setText("v-energy-wind", `${windSpeed} km/h${msVal}`);
-      } else {
-        this._setText("v-energy-wind", '—');
-      }
-    } else {
-      const ws = this._s("sensor.dom_predkosc_wiatru_dzien_0");
-      if (ws) {
-        const wsNum = parseFloat(ws);
-        const msVal = !isNaN(wsNum) ? ` (${(wsNum / 3.6).toFixed(1)} m/s)` : '';
-        this._setText("v-energy-wind", `${ws} km/h${msVal}`);
-      } else {
-        this._setText("v-energy-wind", '—');
-      }
-    }
-    this._setText("v-energy-realfeel", `${this._s("sensor.dom_temperatura_realfeel") || '—'}°C`);
-    this._setText("v-energy-sunhours", `${this._s("sensor.dom_godziny_sloneczne_dzien_0") || '—'} h`);
-    this._setText("v-energy-uv", this._s("sensor.dom_indeks_uv_dzien_0") || '—');
-    
+    this._renderEnergyWeather();
+
     // Battery energy: SOC × capacity
     const battCapOv = this._settings.battery_capacity_kwh || 10.2;
     const socOv = this._nm("battery_soc") || 0;
@@ -12056,7 +12031,7 @@ class SmartingHomePanel extends HTMLElement {
 
           <!-- 🌦️ Ecowitt Real-Time Weather -->
           <div class="card" style="margin-top:10px" id="ecowitt-weather-card">
-            <div class="card-title">🌦️ Pogoda teraz — Ecowitt WH90</div>
+            <div class="card-title">🌦️ Pogoda teraz — Ecowitt</div>
             <div id="ecowitt-body" style="padding:4px 0">
               <div style="text-align:center; color:#64748b; font-size:11px">Włącz Ecowitt w ⚙️ Ustawieniach</div>
             </div>
@@ -13700,7 +13675,7 @@ class SmartingHomePanel extends HTMLElement {
           <div class="card" style="margin-bottom:12px; position:relative; overflow:hidden">
             <div style="position:absolute; top:0; left:0; right:0; bottom:0; opacity:0.03; font-size:120px; display:flex; align-items:center; justify-content:center">🌬️</div>
             <div class="card-title" style="position:relative">🌬️ Elektrownia Wiatrowa — Dane na żywo</div>
-            <div style="font-size:10px; color:#94a3b8; margin-bottom:12px; position:relative">Dane z Ecowitt WH90 • Analiza potencjału wiatrowego Twojej lokalizacji</div>
+            <div style="font-size:10px; color:#94a3b8; margin-bottom:12px; position:relative">Dane z własnej stacji pogodowej • Analiza potencjału wiatrowego Twojej lokalizacji</div>
             <div id="wind-live-data">
               <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px">
                 <!-- Wind speed -->
@@ -15027,12 +15002,12 @@ class SmartingHomePanel extends HTMLElement {
             <!-- 🌦️ Ecowitt Integration -->
             <div class="card" style="grid-column: 1 / -1">
               <div class="card-title">🌦️ Integracja Ecowitt — Lokalna stacja pogodowa</div>
-              <div style="font-size:11px; color:#94a3b8; margin-bottom:10px">Włącz integrację z Ecowitt aby użyć lokalnych sensorów pogodowych WH90 do wyświetlania natychmiastowej pogody w panelu.</div>
+              <div style="font-size:11px; color:#94a3b8; margin-bottom:10px">Włącz integrację z Ecowitt aby użyć lokalnych sensorów pogodowych do wyświetlania natychmiastowej pogody w panelu.</div>
               <div style="display:flex; align-items:center; gap:10px; padding:10px 12px; background:rgba(0,212,255,0.04); border-radius:8px; border:1px solid rgba(0,212,255,0.1)">
                 <input type="checkbox" id="chk-ecowitt-enabled" style="accent-color:#00d4ff; width:18px; height:18px" />
                 <div style="flex:1">
                   <div style="font-size:13px; font-weight:700; color:#fff">🌦️ Włącz Ecowitt</div>
-                  <div style="font-size:10px; color:#64748b">Automatycznie mapuj sensory Ecowitt WH90 i wyświetlaj dane pogodowe na żywo</div>
+                  <div style="font-size:10px; color:#64748b">Automatycznie znajdź czujniki stacji i wyświetlaj dane pogodowe na żywo</div>
                 </div>
               </div>
               <div id="ecowitt-detect-status" style="font-size:11px; color:#64748b; margin-top:8px; padding:6px 12px">— Kliknij Zapisz aby wykryć sensory</div>
@@ -16040,7 +16015,7 @@ class SmartingHomePanel extends HTMLElement {
     if (apVal) apVal.style.color = tInfo.zoneColor;
 
     // Weather
-    const weather = d['weather.dom'];
+    const weather = this._weather();
     if (weather) {
       setEl('ap-ctx-temp', `${weather.attributes.temperature || '—'}°C`);
       setEl('ap-ctx-clouds', `${weather.attributes.cloud_coverage || '—'}%`);
@@ -16717,8 +16692,8 @@ class SmartingHomePanel extends HTMLElement {
       // Ecowitt real-time solar radiation overlay
       let ecowittOverlay = '';
       if (this._settings.ecowitt_enabled && nowHour >= 5 && nowHour <= 20) {
-        const ecoRad = parseFloat(this._hass?.states?.['sensor.ecowitt_solar_radiation_9747']?.state);
-        if (!isNaN(ecoRad) && ecoRad > 0) {
+        const ecoRad = this._station('solar_radiation');
+        if (ecoRad > 0) {
           // Convert W/m² to approximate kW using rated power
           const ecoKw = (ecoRad / 1000) * ((this._fcTotalWp || 5000) / 1000) * 0.82;
           const ecoY = padY + chartH - (Math.min(ecoKw, maxKw) / maxKw) * chartH;
@@ -17049,12 +17024,13 @@ class SmartingHomePanel extends HTMLElement {
     const ecoEl = this.shadowRoot.getElementById('fc-integ-ecowitt');
     if (ecoEl) {
       if (this._settings.ecowitt_enabled) {
-        const ecoRad = this._hass?.states?.['sensor.ecowitt_solar_radiation_9747'];
-        if (ecoRad) {
-          ecoEl.innerHTML = `✅ ${parseFloat(ecoRad.state).toFixed(0)} W/m²`;
+        const ecoRad = this._station('solar_radiation');
+        if (ecoRad !== null) {
+          ecoEl.textContent = `✅ ${ecoRad.toFixed(0)} W/m²`;
           ecoEl.style.color = '#2ecc71';
         } else {
-          ecoEl.textContent = '⚠️ Brak sensora'; ecoEl.style.color = '#f39c12';
+          const known = this._hass?.states?.[this._m('local_solar_radiation')];
+          ecoEl.textContent = known ? '⚠️ Brak danych' : '⚠️ Brak sensora'; ecoEl.style.color = '#f39c12';
         }
       } else {
         ecoEl.textContent = '— wyłączony'; ecoEl.style.color = '#64748b';

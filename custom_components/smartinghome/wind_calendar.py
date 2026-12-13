@@ -59,7 +59,6 @@ TURBINE_EFFICIENCY = 0.35  # Cp of a small turbine (Betz limit 0.593)
 SHEAR_ALPHA = 0.25        # wind shear exponent — suburban terrain, trees, houses
 GUST_SPREAD = 0.35        # within-hour std. deviation / mean (turbulence near the ground)
 DEFAULT_PRICE = 0.87      # zł/kWh when no tariff function is available
-DEFAULT_WIND_ENTITY = "sensor.ecowitt_wind_speed_9747"
 
 
 # ── Physics ─────────────────────────────────────────────────────────────────
@@ -190,7 +189,7 @@ class WindCalendar:
         self._turbine: dict[str, float] = dict(DEFAULT_TURBINE)
         self._turbine_loaded_at: float | None = None
         self._turbine_refreshing = False
-        self._entity = DEFAULT_WIND_ENTITY
+        self._entity = ""  # no anemometer — nothing to read from the recorder
         self._gust_entity = ""
         self._price_fn: Callable[[datetime], float] | None = None
         # License: LicenseManager.has_feature — several turbines are PRO
@@ -354,7 +353,7 @@ class WindCalendar:
         Full rebuild when the stored calendar is from an older version (daily
         averages only) or forced; otherwise only the last few days are refreshed.
         """
-        if not self.hass:
+        if not self.hass or not self._entity:
             return 0
         full = force or self._meta.get("version") != WIND_CALENDAR_VERSION or not self._calendar
         now = datetime.now()
@@ -418,7 +417,7 @@ class WindCalendar:
             self._cur_samples.append(max(wind_kmh, 0.0) * self._unit_factor())
         if gust_kmh is not None:
             self._today_gust = max(self._today_gust, gust_kmh * self._unit_factor())
-        if time.time() - self._today_fetched > 600 and not self._today_refreshing:
+        if self._entity and time.time() - self._today_fetched > 600 and not self._today_refreshing:
             self._today_refreshing = True
             self.hass.async_create_task(self._refresh_today())
 
