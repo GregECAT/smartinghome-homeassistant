@@ -36,7 +36,7 @@ def test_the_flag_comes_from_the_sensor_map(attrs, has_meter):
 
 def test_what_is_not_measured_is_a_dash():
     ids = ["v-load", "v-grid", "v-grid-import", "v-surplus", "ov-cost", "ov-balance", "v-en-autarky",
-           "roi-import", "hist-cost-val", "at-meter-import", "hac-sb-sur"]
+           "roi-import", "at-meter-import", "hac-sb-sur"]
     out = _page(f"""
       const show = attrs => {{ const p = page(attrs); return {json.dumps(ids)}.map(id => {{ p._setText(id, '0 W'); return p.els[id].textContent; }}); }};
       return [show({{grid_meter: false}}), show({{grid_meter: true}})];""")

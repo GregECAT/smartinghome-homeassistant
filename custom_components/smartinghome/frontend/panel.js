@@ -297,6 +297,8 @@ class SmartingHomePanel extends HTMLElement {
     'hac-gg-grid', 'hac-ps-grid', 'hac-sb-sur', 'hac-sa-sur', 'hac-ss-sur', 'hac-rpt-bal',
   ]);
 
+  static NOT_MEASURED = 'nie mierzone';  // the same, in the History tab
+
   // .needs-grid-meter is hidden, .only-no-grid-meter shown (CSS on :host)
   _applyMeterView() { this.toggleAttribute('no-grid-meter', !this._hasGridMeter); }
 
@@ -609,7 +611,9 @@ class SmartingHomePanel extends HTMLElement {
   }
   _setText(id, val) {
     const el = this.shadowRoot.getElementById(id);
-    if (el) el.textContent = SmartingHomePanel.NEEDS_GRID_METER.has(id) && !this._hasGridMeter ? "—" : val;
+    if (!el) return;
+    const unmeasured = SmartingHomePanel.NEEDS_GRID_METER.has(id) && !this._hasGridMeter;
+    el.textContent = !unmeasured ? val : id.startsWith('hist-') ? SmartingHomePanel.NOT_MEASURED : "—";
   }
   _callService(domain, service, data = {}) { if (this._hass) this._hass.callService(domain, service, data); }
   // Show call result on the button itself (⏳ → ✅ / ❌ message), restore after a few seconds
@@ -10107,14 +10111,46 @@ class SmartingHomePanel extends HTMLElement {
     return d.getDate() === n.getDate() && d.getMonth() === n.getMonth() && d.getFullYear() === n.getFullYear();
   }
 
+  /* What a period holds, from a ledger summary (or the same keys made of counters).
+     null = not measured or not recorded — it is never shown as 0. */
+  _histFields(k) {
+    const num = v => (typeof v === 'number' && k.days !== 0 ? v : null);  // days = 0: an empty period
+    const metered = this._hasGridMeter;
+    const grid = v => (metered ? num(v) : null);
+    const bat = v => (metered || v ? num(v) : null);  // without a grid meter the ledger gets no battery power
+    const add = (a, b) => (a === null || b === null ? null : a + b);
+    k = k || {};
+    const costVal = grid(k.import_cost_pln), revVal = grid(k.export_revenue_pln);
+    return {
+      pvVal: num(k.pv_kwh), impVal: grid(k.import_kwh), expVal: grid(k.export_kwh),
+      selfUse: add(grid(k.pv_to_home_kwh), grid(k.pv_to_battery_kwh)),
+      batChg: bat(k.battery_charge_kwh), batDischg: bat(k.battery_discharge_kwh),
+      costVal, revVal, savVal: grid(k.savings_pln), balVal: costVal === null ? null : add(revVal, -costVal),
+      autarky: grid(k.autarky_pct), selfCons: grid(k.self_consumption_pct),
+      unmeasured: !metered || k.load_kwh === null,  // the gaps are a missing meter, not missing records
+      kpi: k,
+    };
+  }
+
+  // Text of a value that may be missing
+  _histText(d, value, digits, unit, needsGrid = true) {
+    if (value !== null) return `${value.toFixed(digits)}${unit}`;
+    return needsGrid && d.unmeasured ? SmartingHomePanel.NOT_MEASURED : '—';
+  }
+
+  // Hours with data of a day the ledger saw only partly (inverter added at noon, HA was down); null = a whole day.
+  // Without a grid meter the ledger reads only the counter of the production, which misses nothing.
+  _histPartialHours(k) {
+    const metered = this._hasGridMeter && k.load_kwh !== null;
+    return metered && typeof k.coverage_h === 'number' && k.coverage_h < 22 ? k.coverage_h : null;
+  }
+
   _getHistSensorData() {
     const p = this._histPeriod;
-    const suffixes = { day: "daily", week: "weekly", month: "monthly", year: "yearly" };
-    const s = suffixes[p];
 
     // Energy & money from the backend ledger
-    const L = this._ledgerFields(this._ledgerSummary(p));
-    const { pvVal, impVal, expVal, selfUse, batChg, batDischg, costVal, revVal, savVal, balVal, autarky, selfCons } = L;
+    const L = this._histFields(this._ledgerSummary(p));
+    const { pvVal } = L;
 
     // String data
     const totalPv = this._nm('pv_power') || 1;
@@ -10125,14 +10161,14 @@ class SmartingHomePanel extends HTMLElement {
         const power = pw || 0;
         const ratio = totalPv > 0 ? power / totalPv : 0;
         const measured = p === "day" ? this._mpptKwh(i) : null;
-        const kwh = measured ?? pvVal * ratio;
+        const kwh = measured ?? (pvVal === null ? null : pvVal * ratio);
         const label = (this._settings.pv_labels || {})[`pv${i}`] || `PV${i}`;
         const pct = measured !== null && pvVal > 0 ? (kwh / pvVal) * 100 : ratio * 100;
         strings.push({ idx: i, label, power, ratio, kwh, pct });
       }
     }
 
-    return { pvVal, impVal, expVal, selfUse, batChg, batDischg, costVal, revVal, savVal, balVal, autarky, selfCons, strings, kpi: L.kpi };
+    return { ...L, strings };
   }
 
   async _updateHistoryTab() {
@@ -10140,7 +10176,7 @@ class SmartingHomePanel extends HTMLElement {
     const p = this._histPeriod;
     const isToday = this._isHistToday();
 
-    // For daily view on past dates → fetch from HA Recorder
+    // A past day is fetched: from the ledger or, before it began, from the counters
     let d;
     if (p === 'day' && !isToday) {
       d = await this._fetchHistDayData(this._histDate);
@@ -10163,9 +10199,16 @@ class SmartingHomePanel extends HTMLElement {
     } else {
       dateStr = `${new Date().getFullYear()}`;
     }
-    // Days the ledger only partly saw (e.g. inverter added mid-day) are marked
-    if (p === 'day' && !isToday && d.kpi && typeof d.kpi.coverage_h === 'number' && d.kpi.coverage_h < 22) {
-      dateStr += ` · ⚠️ dane z ${d.kpi.coverage_h.toFixed(1).replace('.', ',')} h`;
+    // Days the ledger only partly saw and periods that began before it are marked
+    if (p === 'day' && !isToday) {
+      const hours = this._histPartialHours(d.kpi);
+      if (hours !== null) dateStr += ` · ⚠️ dane z ${hours.toFixed(1).replace('.', ',')} h`;
+      else if (d.pvVal === null && d.impVal === null) dateStr += ' · brak danych';
+      else if (d.fromCounters) dateStr += ' · z liczników';
+    } else if (p !== 'day' && d.kpi.days) {
+      const { start, end } = this._ledgerRange(p);
+      const all = Math.round((new Date(`${end}T12:00:00`) - new Date(`${start}T12:00:00`)) / 86400000) + 1;
+      if (d.kpi.days < all) dateStr += ` · ⚠️ dane z ${d.kpi.days} z ${all} dni`;
     }
     this._setText('hist-date-label', dateStr);
 
@@ -10175,33 +10218,34 @@ class SmartingHomePanel extends HTMLElement {
     });
 
     // KPI Energy
-    this._setText('hist-pv-val', `${d.pvVal.toFixed(1)} kWh`);
-    this._setText('hist-import-val', `${d.impVal.toFixed(1)} kWh`);
-    this._setText('hist-export-val', `${d.expVal.toFixed(1)} kWh`);
-    this._setText('hist-selfuse-val', `${d.selfUse.toFixed(1)} kWh`);
+    this._setText('hist-pv-val', this._histText(d, d.pvVal, 1, ' kWh', false));
+    this._setText('hist-import-val', this._histText(d, d.impVal, 1, ' kWh'));
+    this._setText('hist-export-val', this._histText(d, d.expVal, 1, ' kWh'));
+    this._setText('hist-selfuse-val', this._histText(d, d.selfUse, 1, ' kWh'));
 
     // KPI Finance
-    this._setText('hist-cost-val', `${d.costVal.toFixed(2)} zł`);
-    this._setText('hist-rev-val', `${d.revVal.toFixed(2)} zł`);
-    this._setText('hist-sav-val', `${d.savVal.toFixed(2)} zł`);
+    this._setText('hist-cost-val', this._histText(d, d.costVal, 2, ' zł'));
+    this._setText('hist-rev-val', this._histText(d, d.revVal, 2, ' zł'));
+    this._setText('hist-sav-val', this._histText(d, d.savVal, 2, ' zł'));
+    const rgb = d.balVal === null ? '148,163,184' : d.balVal >= 0 ? '46,204,113' : '231,76,60';
     const balEl = this.shadowRoot.getElementById('hist-bal-val');
     if (balEl) {
-      this._setText('hist-bal-val', `${d.balVal >= 0 ? "+" : ""}${d.balVal.toFixed(2)} zł`);
-      balEl.style.color = d.balVal >= 0 ? '#2ecc71' : '#e74c3c';
+      this._setText('hist-bal-val', `${d.balVal >= 0 && d.balVal !== null ? "+" : ""}${this._histText(d, d.balVal, 2, ' zł')}`);
+      balEl.style.color = `rgb(${rgb})`;
     }
     const balCard = this.shadowRoot.getElementById('hist-bal-card');
     if (balCard) {
-      balCard.style.borderColor = d.balVal >= 0 ? 'rgba(46,204,113,0.3)' : 'rgba(231,76,60,0.3)';
-      balCard.style.background = d.balVal >= 0 ? 'rgba(46,204,113,0.08)' : 'rgba(231,76,60,0.08)';
+      balCard.style.borderColor = `rgba(${rgb},0.3)`;
+      balCard.style.background = `rgba(${rgb},0.08)`;
     }
 
     // Efficiency
-    this._setText('hist-autarky-val', `${d.autarky.toFixed(0)}%`);
-    this._setText('hist-selfcons-val', `${d.selfCons.toFixed(0)}%`);
+    this._setText('hist-autarky-val', this._histText(d, d.autarky, 0, '%'));
+    this._setText('hist-selfcons-val', this._histText(d, d.selfCons, 0, '%'));
     const autBar = this.shadowRoot.getElementById('hist-autarky-bar');
     const scBar = this.shadowRoot.getElementById('hist-selfcons-bar');
-    if (autBar) autBar.style.width = `${d.autarky}%`;
-    if (scBar) scBar.style.width = `${d.selfCons}%`;
+    if (autBar) autBar.style.width = `${d.autarky ?? 0}%`;
+    if (scBar) scBar.style.width = `${d.selfCons ?? 0}%`;
 
     // Yield (kWh/kWp)
     const cfg = this._settings.pv_string_config || {};
@@ -10213,13 +10257,13 @@ class SmartingHomePanel extends HTMLElement {
       }
     }
     const installedKWp = totalWp / 1000;
-    const yieldVal = installedKWp > 0 ? d.pvVal / installedKWp : 0;
-    this._setText('hist-yield-val', installedKWp > 0 ? `${yieldVal.toFixed(2)} kWh/kWp` : '— (skonfiguruj stringi)');
+    const yieldVal = installedKWp > 0 && d.pvVal !== null ? d.pvVal / installedKWp : null;
+    this._setText('hist-yield-val', installedKWp > 0 ? this._histText(d, yieldVal, 2, ' kWh/kWp', false) : '— (skonfiguruj stringi)');
 
     // Performance ratio
     const forecastToday = this._shN('pv_forecast_today_total') ?? this._n('sensor.energy_production_today') ?? 0;
     const perfRatio = forecastToday > 0 && d.pvVal > 0 ? Math.min(100, (d.pvVal / forecastToday) * 100) : 0;
-    this._setText('hist-perf-val', forecastToday > 0 ? `${perfRatio.toFixed(0)}%` : '—');
+    this._setText('hist-perf-val', forecastToday > 0 && d.pvVal !== null ? `${perfRatio.toFixed(0)}%` : '—');
     const prBar = this.shadowRoot.getElementById('hist-perf-bar');
     if (prBar) prBar.style.width = `${Math.min(perfRatio, 100)}%`;
 
@@ -10233,8 +10277,8 @@ class SmartingHomePanel extends HTMLElement {
     }
 
     // Battery
-    this._setText('hist-bat-chg', `${d.batChg.toFixed(1)} kWh`);
-    this._setText('hist-bat-dischg', `${d.batDischg.toFixed(1)} kWh`);
+    this._setText('hist-bat-chg', this._histText(d, d.batChg, 1, ' kWh'));
+    this._setText('hist-bat-dischg', this._histText(d, d.batDischg, 1, ' kWh'));
     const cycles = (d.batChg > 0 || d.batDischg > 0) ? ((d.batChg + d.batDischg) / 2 / 10.2).toFixed(2) : '—';
     this._setText('hist-bat-cycles', typeof cycles === 'string' ? cycles : `~${cycles}`);
 
@@ -10243,82 +10287,82 @@ class SmartingHomePanel extends HTMLElement {
   }
 
   async _fetchHistDayData(date) {
-    // Ledger first (exact: meter kWh × price at that moment); recorder estimate for older days
+    // The ledger is exact: kWh of the meter × the price at that moment
+    const day = this._ymd(date);
+    let d = null;
     try {
-      const day = this._ymd(date);
       const res = await this._hass.callWS({ type: "smartinghome/energy/ledger", start: day, end: day });
-      if (res?.summary?.days) {
-        const L = this._ledgerFields(res.summary);
-        const totalPv = this._nm('pv_power') || 1;
-        L.strings = [1, 2].map(i => {
-          const pw = this._nm(`pv${i}_power`) || 0;
-          const ratio = totalPv > 0 ? pw / totalPv : 0.5;
-          const label = (this._settings.pv_labels || {})[`pv${i}`] || `PV${i}`;
-          return { idx: i, label, power: pw, ratio, kwh: L.pvVal * ratio, pct: ratio * 100 };
-        });
-        return L;
-      }
-    } catch (e) { /* fall back to recorder */ }
-    // Fetch historical data for a specific day from HA Recorder
-    const start = new Date(date); start.setHours(0,0,0,0);
-    const end = new Date(date); end.setHours(23,59,59,999);
-    const defaultData = { pvVal:0, impVal:0, expVal:0, selfUse:0, batChg:0, batDischg:0, costVal:0, revVal:0, savVal:0, balVal:0, autarky:0, selfCons:0, strings:[] };
+      if (res?.summary?.days) d = this._histFields(res.summary);
+    } catch (e) { /* the integration is starting */ }
+    if (!d) d = await this._histCounterFields(date);
+    if (d.pvVal === null) return { ...d, strings: [] };
+    const totalPv = this._nm('pv_power') || 1;
+    const strings = [1, 2].map(i => {
+      const pw = this._nm(`pv${i}_power`) || 0;
+      const ratio = pw / totalPv;
+      const label = (this._settings.pv_labels || {})[`pv${i}`] || `PV${i}`;
+      return { idx: i, label, power: pw, ratio, kwh: d.pvVal * ratio, pct: ratio * 100 };
+    });
+    return { ...d, strings };
+  }
 
-    try {
-      const stats = await this._hass.callWS({
-        type: 'recorder/statistics_during_period',
-        start_time: start.toISOString(),
-        end_time: end.toISOString(),
-        statistic_ids: [
-          'sensor.today_s_pv_generation',
-          'sensor.grid_export_daily',
-          'sensor.grid_import_daily',
-          'sensor.today_battery_charge',
-          'sensor.today_battery_discharge',
-        ],
-        period: 'day',
-        types: ['change'],
-      });
-
-      // Extract values from statistics response
-      const getChange = (id) => {
-        const arr = stats[id];
-        if (!arr || arr.length === 0) return 0;
-        return arr.reduce((sum, s) => sum + (s.change || 0), 0);
-      };
-
-      const pvVal = getChange('sensor.today_s_pv_generation');
-      const impVal = getChange('sensor.grid_export_daily'); // GoodWe swap
-      const expVal = getChange('sensor.grid_import_daily'); // GoodWe swap
-      const selfUse = Math.max(0, pvVal - expVal);
-      const batChg = getChange('sensor.today_battery_charge');
-      const batDischg = getChange('sensor.today_battery_discharge');
-
-      // Estimate costs using current tariff rates
-      const g13Rates = { import: 0.6271, export: 0.3573 }; // PLN/kWh fallback
-      const costVal = impVal * g13Rates.import;
-      const revVal = expVal * g13Rates.export;
-      const savVal = selfUse * g13Rates.import;
-      const balVal = revVal + savVal - costVal;
-
-      const autarky = (pvVal + impVal) > 0 ? Math.min(100, (pvVal / (pvVal + impVal)) * 100) : 0;
-      const selfCons = pvVal > 0 ? Math.min(100, (selfUse / pvVal) * 100) : 0;
-
-      // String ratios not available for past days, use even split
-      const strings = [];
-      const totalPv = this._nm('pv_power') || 1;
-      for (let i = 1; i <= 2; i++) {
-        const pw = this._nm(`pv${i}_power`) || 0;
-        const ratio = totalPv > 0 ? pw / totalPv : 0.5;
-        const label = (this._settings.pv_labels || {})[`pv${i}`] || `PV${i}`;
-        strings.push({ idx: i, label, power: pw, ratio, kwh: pvVal * ratio, pct: ratio * 100 });
-      }
-
-      return { pvVal, impVal, expVal, selfUse, batChg, batDischg, costVal, revVal, savVal, balVal, autarky, selfCons, strings };
-    } catch (e) {
-      console.warn('Smarting HOME: Recorder query failed, falling back to live data', e);
-      return this._getHistSensorData();
+  // A day before the ledger: what the counters counted. Nobody kept the prices, so there is no money.
+  async _histCounterFields(date) {
+    const c = (await this._histCounterDays(date, date))[this._ymd(date)];
+    if (!c) return this._histFields(null);
+    const k = { pv_kwh: c.pv, import_kwh: c.import, export_kwh: c.export,
+      battery_charge_kwh: c.charge, battery_discharge_kwh: c.discharge };
+    let own = c.pv;  // with a battery: what is exported may have been bought at night, only the share of PV is known
+    if (!this._hasBattery && c.pv !== undefined && c.export !== undefined) {
+      own = Math.max(0, c.pv - c.export);
+      Object.assign(k, { pv_to_home_kwh: own, pv_to_battery_kwh: 0 });
+      if (c.pv > 0) k.self_consumption_pct = own / c.pv * 100;
     }
+    if (own + c.import > 0) k.autarky_pct = own / (own + c.import) * 100;
+    return { ...this._histFields(k), fromCounters: true };
+  }
+
+  // Counters of the house in the sensor map: the lifetime one, else the one of the day
+  static HIST_COUNTERS = {
+    pv: ['total_production', 'pv_today'],
+    import: ['total_energy_import', 'grid_import_today'],
+    export: ['total_energy_export', 'grid_export_today'],
+    charge: ['total_battery_charge', 'battery_charge_today'],
+    discharge: ['total_battery_discharge', 'battery_discharge_today'],
+  };
+
+  // {'2026-06-12': {pv, import, export, charge, discharge}} in kWh; no key = nobody recorded it
+  async _histCounterDays(from, to) {
+    const ids = {};
+    for (const [key, names] of Object.entries(SmartingHomePanel.HIST_COUNTERS)) {
+      const id = names.map(n => this._m(n)).find(Boolean);
+      if (id) ids[key] = id;
+    }
+    const start = new Date(from); start.setHours(0, 0, 0, 0);
+    const end = new Date(to); end.setHours(23, 59, 59, 999);
+    let stats = {};
+    try {
+      stats = await this._hass.callWS({
+        type: 'recorder/statistics_during_period',
+        start_time: start.toISOString(), end_time: end.toISOString(),
+        statistic_ids: [...new Set(Object.values(ids))],
+        period: 'day', types: ['change'], units: { energy: 'kWh' },
+      });
+    } catch (e) {
+      console.warn('Smarting HOME: statistics of the counters are not available', e);
+    }
+    const days = {};
+    for (const [key, id] of Object.entries(ids)) {
+      for (const s of stats?.[id] || []) {
+        // A counter that goes back was replaced (an inverter added again), it did not count
+        if (typeof s.change !== 'number' || s.change < -0.01) continue;
+        const day = this._ymd(new Date(s.start));
+        days[day] = { ...days[day], [key]: Math.max(0, s.change) };
+      }
+    }
+    // No counter moved all day: the inverter was not read, the house did not stop
+    for (const day of Object.keys(days)) if (!Object.values(days[day]).some(v => v > 0)) delete days[day];
+    return days;
   }
 
   _renderHistStrings(d) {
@@ -10329,7 +10373,7 @@ class SmartingHomePanel extends HTMLElement {
       html += `<tr style="border-bottom:1px solid rgba(255,255,255,0.04)">
         <td style="padding:8px 10px; font-size:12px; font-weight:600; color:#f7b731">${s.label}</td>
         <td style="padding:8px 10px; font-size:12px; color:#fff; text-align:right">${this._pw(s.power)}</td>
-        <td style="padding:8px 10px; font-size:12px; color:#00d4ff; text-align:right">${s.kwh.toFixed(1)} kWh</td>
+        <td style="padding:8px 10px; font-size:12px; color:#00d4ff; text-align:right">${this._histText(d, s.kwh, 1, ' kWh', false)}</td>
         <td style="padding:8px 10px; font-size:12px; text-align:right">
           <div style="display:flex; align-items:center; gap:6px; justify-content:flex-end">
             <div style="width:60px; height:6px; background:rgba(255,255,255,0.08); border-radius:3px; overflow:hidden">
@@ -10345,10 +10389,35 @@ class SmartingHomePanel extends HTMLElement {
     html += `<tr style="border-top:2px solid rgba(0,212,255,0.2); background:rgba(0,212,255,0.04)">
       <td style="padding:8px 10px; font-size:12px; font-weight:800; color:#00d4ff">Σ SUMA</td>
       <td style="padding:8px 10px; font-size:12px; font-weight:800; color:#fff; text-align:right">${this._pw(totalPower)}</td>
-      <td style="padding:8px 10px; font-size:12px; font-weight:800; color:#00d4ff; text-align:right">${d.pvVal.toFixed(1)} kWh</td>
+      <td style="padding:8px 10px; font-size:12px; font-weight:800; color:#00d4ff; text-align:right">${this._histText(d, d.pvVal, 1, ' kWh', false)}</td>
       <td style="padding:8px 10px; font-size:12px; font-weight:800; color:#94a3b8; text-align:right">100%</td>
     </tr>`;
     tbody.innerHTML = html;
+  }
+
+  // PV of every recorded day: {'2026-12-13': {kwh, hours}}; hours = the ledger saw only a part of the day
+  async _histPvDays(from, to) {
+    const days = {};
+    try {
+      const res = await this._hass.callWS({
+        type: 'smartinghome/energy/ledger', start: this._ymd(from), end: this._ymd(to), days: true,
+      });
+      for (const [day, k] of Object.entries(res?.days || {})) {
+        const hours = this._histPartialHours(k);
+        // A few hours without PV (installed in the evening) tell nothing about the sun of that day
+        if (hours === null || k.pv_kwh > 0 || day === this._ymd(new Date())) days[day] = { kwh: k.pv_kwh, hours };
+      }
+    } catch (e) { /* the integration is starting */ }
+    for (const d = new Date(from); this._ymd(d) <= this._ymd(to); d.setDate(d.getDate() + 1)) {
+      if (days[this._ymd(d)]) continue;
+      // The ledger began later
+      const counted = await this._histCounterDays(from, to);
+      for (const [day, c] of Object.entries(counted)) {
+        if (!days[day] && c.pv !== undefined) days[day] = { kwh: c.pv, hours: null };
+      }
+      break;
+    }
+    return days;
   }
 
   async _renderHistCalendar() {
@@ -10356,115 +10425,59 @@ class SmartingHomePanel extends HTMLElement {
     if (!container || !this._hass) return;
     const p = this._histPeriod;
     const now = new Date();
-    let cells = [];
+    const today = this._ymd(now);
+    const first = p === 'year' ? new Date(now.getFullYear(), 0, 1) : new Date(now);
+    if (p !== 'year') first.setDate(first.getDate() - 29);
 
-    try {
-      if (p === 'year') {
-        // Query monthly stats for the current year
-        const yearStart = new Date(now.getFullYear(), 0, 1);
-        const stats = await this._hass.callWS({
-          type: 'recorder/statistics_during_period',
-          start_time: yearStart.toISOString(),
-          end_time: now.toISOString(),
-          statistic_ids: ['sensor.today_s_pv_generation'],
-          period: 'month',
-          types: ['change'],
-        });
+    const days = await this._histPvDays(first, now);
+    if (p !== this._histPeriod) return;  // another period was chosen in the meantime
 
-        const arr = stats['sensor.today_s_pv_generation'] || [];
-        const monthlyKWh = new Array(12).fill(0);
-        arr.forEach(s => {
-          const d = new Date(s.start);
-          monthlyKWh[d.getMonth()] = s.change || 0;
-        });
-        const maxKWh = Math.max(...monthlyKWh, 1);
-
-        const monthNames = ['Sty','Lut','Mar','Kwi','Maj','Cze','Lip','Sie','Wrz','Paź','Lis','Gru'];
-        for (let m = 0; m < 12; m++) {
-          const isPast = m <= now.getMonth();
-          const factor = isPast ? monthlyKWh[m] / maxKWh : 0;
-          const kwh = monthlyKWh[m];
-          cells.push({ label: monthNames[m], factor, isPast, kwh });
-        }
-        container.style.gridTemplateColumns = 'repeat(6, 1fr)';
-      } else {
-        // Query daily stats for last 30 days
-        const start = new Date(now);
-        start.setDate(start.getDate() - 29);
-        start.setHours(0,0,0,0);
-
-        const stats = await this._hass.callWS({
-          type: 'recorder/statistics_during_period',
-          start_time: start.toISOString(),
-          end_time: now.toISOString(),
-          statistic_ids: ['sensor.today_s_pv_generation'],
-          period: 'day',
-          types: ['change'],
-        });
-
-        const arr = stats['sensor.today_s_pv_generation'] || [];
-        const dailyMap = {};
-        arr.forEach(s => {
-          const d = new Date(s.start);
-          const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
-          dailyMap[key] = s.change || 0;
-        });
-        const allVals = Object.values(dailyMap);
-        const maxKWh = Math.max(...allVals, 1);
-
-        for (let i = 29; i >= 0; i--) {
-          const dt = new Date(now);
-          dt.setDate(dt.getDate() - i);
-          const key = `${dt.getFullYear()}-${dt.getMonth()}-${dt.getDate()}`;
-          const kwh = dailyMap[key] || 0;
-          const factor = kwh / maxKWh;
-          const isToday = i === 0;
-          const isSelected = p === 'day' && dt.getDate() === this._histDate.getDate() && dt.getMonth() === this._histDate.getMonth();
-          cells.push({ label: String(dt.getDate()), factor, isPast: !isToday, isToday, isSelected, kwh });
-        }
-        container.style.gridTemplateColumns = 'repeat(10, 1fr)';
+    // value = what the colour compares; null = no data
+    const cells = [];
+    if (p === 'year') {
+      const monthNames = ['Sty','Lut','Mar','Kwi','Maj','Cze','Lip','Sie','Wrz','Paź','Lis','Gru'];
+      monthNames.forEach((label, m) => {
+        const all = m < now.getMonth() ? new Date(now.getFullYear(), m + 1, 0).getDate() : m === now.getMonth() ? now.getDate() : 0;
+        const prefix = this._ymd(new Date(now.getFullYear(), m, 1)).slice(0, 8);
+        const known = Object.keys(days).filter(d => d.startsWith(prefix));
+        const kwh = known.reduce((sum, d) => sum + days[d].kwh, 0);
+        // A month is judged by its recorded days: ten days of June are not a poor June
+        cells.push({ label, kwh, value: known.length ? kwh / known.length : null,
+          note: known.length < all ? ` | dane z ${known.length} z ${all} dni` : '' });
+      });
+    } else {
+      const selected = p === 'day' ? this._ymd(this._histDate) : '';
+      for (const d = first; this._ymd(d) <= today; d.setDate(d.getDate() + 1)) {
+        const day = this._ymd(d), rec = days[day];
+        cells.push({ label: String(d.getDate()), day, kwh: rec?.kwh, value: rec ? rec.kwh : null,
+          isToday: day === today, isSelected: day === selected,
+          note: rec?.hours && day !== today ? ` | dane z ${rec.hours.toFixed(1).replace('.', ',')} h` : '' });
       }
-    } catch(e) {
-      console.warn('Smarting HOME: Calendar stats query failed', e);
-      // Fallback: show empty grid
-      for (let i = 29; i >= 0; i--) {
-        const dt = new Date(now); dt.setDate(dt.getDate() - i);
-        cells.push({ label: String(dt.getDate()), factor: 0, isPast: true, isToday: i === 0, kwh: 0 });
-      }
-      container.style.gridTemplateColumns = 'repeat(10, 1fr)';
     }
+    container.style.gridTemplateColumns = p === 'year' ? 'repeat(6, 1fr)' : 'repeat(10, 1fr)';
 
+    const best = Math.max(...cells.map(c => c.value || 0)) || 1;
     container.innerHTML = cells.map(c => {
-      const intensity = Math.max(0, Math.min(1, c.factor));
+      const intensity = Math.max(0, (c.value || 0) / best);
       let bg;
-      if (intensity === 0) bg = 'rgba(255,255,255,0.03)';
+      if (c.value === null) bg = 'rgba(255,255,255,0.03)';
       else if (intensity < 0.3) bg = `rgba(231,76,60,${0.15 + intensity * 0.4})`;
       else if (intensity < 0.6) bg = `rgba(247,183,49,${0.15 + intensity * 0.4})`;
       else bg = `rgba(46,204,113,${0.15 + intensity * 0.5})`;
       const border = c.isToday ? 'border:2px solid #00d4ff;' : c.isSelected ? 'border:2px solid #f7b731;' : '';
-      const kwhTip = c.kwh !== undefined ? ` | ${c.kwh.toFixed(1)} kWh` : '';
-      return `<div class="hist-cal-cell" style="background:${bg}; ${border}; cursor:pointer" title="${c.label}: ${(intensity * 100).toFixed(0)}%${kwhTip}" onclick="this.getRootNode().host._histCalendarClick('${c.label}')">
+      const tip = c.value === null ? 'brak danych' : `${(intensity * 100).toFixed(0)}% | ${c.kwh.toFixed(1)} kWh${c.note}`;
+      return `<div class="hist-cal-cell" style="background:${bg}; ${border}; cursor:pointer" title="${c.label}: ${tip}" onclick="this.getRootNode().host._histCalendarClick('${c.day || ''}')">
         <span>${c.label}</span>
       </div>`;
     }).join('');
   }
 
-  _histCalendarClick(label) {
+  _histCalendarClick(day) {
     // Allow clicking a calendar day to navigate to it (daily view only)
-    if (this._histPeriod !== 'day') return;
-    const dayNum = parseInt(label, 10);
-    if (isNaN(dayNum)) return;
-    // Find the date within last 30 days matching this day number
-    const now = new Date();
-    for (let i = 0; i < 30; i++) {
-      const dt = new Date(now);
-      dt.setDate(dt.getDate() - i);
-      if (dt.getDate() === dayNum) {
-        this._histDate = dt;
-        this._updateHistoryTab();
-        return;
-      }
-    }
+    if (this._histPeriod !== 'day' || !day) return;
+    this._histDate = new Date(`${day}T12:00:00`);
+    this._histCalendarDirty = true;
+    this._updateHistoryTab();
   }
 
   _renderHistComparison(d) {
@@ -10475,26 +10488,20 @@ class SmartingHomePanel extends HTMLElement {
     const coverageH = d.kpi?.coverage_h || 0;
     const m = coverageH >= 1 ? 8760 / coverageH : 0;
 
-    // Compute estimated annual values
-    const yearlyPV = d.pvVal * m;
-    const yearlyImport = d.impVal * m;
-    const yearlyExport = d.expVal * m;
-    const yearlyBalance = d.balVal * m;
-
     const rows = [
-      { label: '☀️ Produkcja PV', curr: d.pvVal, unit: 'kWh', yearly: yearlyPV, color: '#f7b731' },
-      { label: '🔌 Import', curr: d.impVal, unit: 'kWh', yearly: yearlyImport, color: '#e74c3c' },
-      { label: '📤 Eksport', curr: d.expVal, unit: 'kWh', yearly: yearlyExport, color: '#2ecc71' },
-      { label: '💵 Bilans', curr: d.balVal, unit: 'zł', yearly: yearlyBalance, color: d.balVal >= 0 ? '#2ecc71' : '#e74c3c' },
+      { label: '☀️ Produkcja PV', curr: d.pvVal, unit: 'kWh', color: '#f7b731', pv: true },
+      { label: '🔌 Import', curr: d.impVal, unit: 'kWh', color: '#e74c3c' },
+      { label: '📤 Eksport', curr: d.expVal, unit: 'kWh', color: '#2ecc71' },
+      { label: '💵 Bilans', curr: d.balVal, unit: 'zł', color: d.balVal >= 0 ? '#2ecc71' : '#e74c3c' },
     ];
 
     ct.innerHTML = rows.map(r => {
       return `<div class="hist-compare-row">
         <span class="hist-cmp-label">${r.label}</span>
-        <span class="hist-cmp-curr" style="color:${r.color}">${r.curr.toFixed(1)} ${r.unit}</span>
+        <span class="hist-cmp-curr" style="color:${r.curr === null ? '#64748b' : r.color}">${this._histText(d, r.curr, 1, ` ${r.unit}`, !r.pv)}</span>
         <span class="hist-cmp-arrow">→</span>
         <span class="hist-cmp-yearly" style="color:#94a3b8">
-          ${m ? `~${r.yearly.toFixed(0)} ${r.unit}/rok` : '—'}
+          ${m && r.curr !== null ? `~${(r.curr * m).toFixed(0)} ${r.unit}/rok` : '—'}
         </span>
       </div>`;
     }).join('');
@@ -10509,26 +10516,27 @@ class SmartingHomePanel extends HTMLElement {
     const filename = `smartinghome_historia_${periodLabels[p]}_${dateStr}`;
 
     if (format === 'csv') {
+      const num = (v, digits, needsGrid) => (v === null ? this._histText(d, v, digits, '', needsGrid).replace('—', 'brak danych') : v.toFixed(digits));
       const header = 'Metryka;Wartość;Jednostka';
       const rows = [
         `Okres;${p};—`,
         `Data;${dateStr};—`,
-        `Produkcja PV;${d.pvVal.toFixed(2)};kWh`,
-        `Import z sieci;${d.impVal.toFixed(2)};kWh`,
-        `Eksport do sieci;${d.expVal.toFixed(2)};kWh`,
-        `Autokonsumpcja;${d.selfUse.toFixed(2)};kWh`,
-        `Koszt importu;${d.costVal.toFixed(2)};PLN`,
-        `Przychod eksportu;${d.revVal.toFixed(2)};PLN`,
-        `Oszczednosci;${d.savVal.toFixed(2)};PLN`,
-        `Bilans netto;${d.balVal.toFixed(2)};PLN`,
-        `Autarkia;${d.autarky.toFixed(1)};%`,
-        `Autokonsumpcja %;${d.selfCons.toFixed(1)};%`,
-        `Ladowanie baterii;${d.batChg.toFixed(2)};kWh`,
-        `Rozladowanie baterii;${d.batDischg.toFixed(2)};kWh`,
+        `Produkcja PV;${num(d.pvVal, 2, false)};kWh`,
+        `Import z sieci;${num(d.impVal, 2)};kWh`,
+        `Eksport do sieci;${num(d.expVal, 2)};kWh`,
+        `Autokonsumpcja;${num(d.selfUse, 2)};kWh`,
+        `Koszt importu;${num(d.costVal, 2)};PLN`,
+        `Przychod eksportu;${num(d.revVal, 2)};PLN`,
+        `Oszczednosci;${num(d.savVal, 2)};PLN`,
+        `Bilans netto;${num(d.balVal, 2)};PLN`,
+        `Autarkia;${num(d.autarky, 1)};%`,
+        `Autokonsumpcja %;${num(d.selfCons, 1)};%`,
+        `Ladowanie baterii;${num(d.batChg, 2)};kWh`,
+        `Rozladowanie baterii;${num(d.batDischg, 2)};kWh`,
       ];
       d.strings.forEach(s => {
         rows.push(`${s.label} moc;${s.power.toFixed(0)};W`);
-        rows.push(`${s.label} produkcja;${s.kwh.toFixed(2)};kWh`);
+        rows.push(`${s.label} produkcja;${num(s.kwh, 2, false)};kWh`);
         rows.push(`${s.label} udzial;${s.pct.toFixed(1)};%`);
       });
       const csv = [header, ...rows].join('\n');
