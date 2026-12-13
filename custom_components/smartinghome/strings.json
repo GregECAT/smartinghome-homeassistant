@@ -396,6 +396,46 @@
       },
       "heating_building_ua": {
         "name": "Building heat loss"
+      },
+      "heat_pump_state": {
+        "name": "Heat pump state",
+        "state": {
+          "nodata": "No data",
+          "fault": "Fault",
+          "blocked": "Blocked",
+          "off": "Off",
+          "defrost": "Defrosting",
+          "disinfection": "Disinfecting water",
+          "dhw": "Heating water",
+          "heating": "Heating the house",
+          "running": "Running",
+          "heater": "Electric heater on",
+          "idle": "Waiting"
+        }
+      },
+      "heat_pump_cop": {
+        "name": "COP now"
+      },
+      "heat_pump_cop_today": {
+        "name": "COP today"
+      },
+      "heat_pump_energy": {
+        "name": "Electricity used"
+      },
+      "heat_pump_heat": {
+        "name": "Heat produced"
+      },
+      "heat_pump_energy_today": {
+        "name": "Electricity today"
+      },
+      "heat_pump_cost_today": {
+        "name": "Cost today"
+      },
+      "heat_pump_starts_today": {
+        "name": "Compressor starts today"
+      },
+      "heat_pump_run_today": {
+        "name": "Running time today"
       }
     },
     "binary_sensor": {
@@ -425,6 +465,9 @@
       },
       "heating_dhw_charging": {
         "name": "Hot water pump running"
+      },
+      "heat_pump_running": {
+        "name": "Compressor running"
       }
     },
     "switch": {
@@ -458,6 +501,13 @@
           "manual": "Manual",
           "auto": "Automatic",
           "summer": "Summer (no space heating)"
+        }
+      },
+      "heat_pump_mode": {
+        "name": "Automatic mode",
+        "state": {
+          "off": "Off",
+          "auto": "On"
         }
       }
     },

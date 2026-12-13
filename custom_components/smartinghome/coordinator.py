@@ -15,6 +15,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
@@ -22,7 +23,8 @@ from homeassistant.helpers.update_coordinator import (
 )
 from homeassistant.util import dt as dt_util
 
-from .grid_sign import pcc_to_meter, split_grid_power
+from .heat_pump_ha import get_manager as heat_pump_manager
+from .grid_sign import pcc_to_meter, split_grid_power, state_watts
 from .pl_holidays import is_day_off
 from .const import (
     has_battery,
@@ -107,6 +109,7 @@ from .const import (
     CONF_INVERTER_BRAND,
     INVERTER_BRAND_DEYE,
     INVERTER_BRAND_GOODWE,
+    INVERTER_BRAND_GROWATT,
     SENSOR_MAP_KEYS,
     CONF_ECOWITT_ENABLED,
     CONF_SENSOR_MAP,
@@ -178,6 +181,17 @@ SOURCE_SENSORS: list[str] = [
 # This lets _read_source_sensors() bridge user-configured entity_ids
 # (e.g. "sensor.sofarsolar_pv_power") to the hardcoded SENSOR_* constants
 # that _compute_derived() uses (e.g. SENSOR_PV_POWER = "sensor.pv_power").
+# Sensor map readings of power: an inverter may give them in kW (Growatt MIX)
+_POWER_KEYS = frozenset(
+    k for k in SENSOR_MAP_KEYS if k.endswith("_power") or k.startswith("power_l") or k == "backup_load")
+# Published values that need a meter at the grid connection (see _hide_unmeasured)
+_NEEDS_GRID_METER = (
+    "grid_import_power", "grid_export_power", "hems_pv_surplus_power", "grid_import_daily", "grid_export_daily",
+    "goodwe_net_grid_today", "goodwe_autarky_today", "goodwe_self_consumption_today",
+    "goodwe_home_consumption_from_pv_today", "load_day_kwh", "load_night_kwh", "load_pv_to_home_kwh",
+    "energy_import_cost_today", "energy_export_revenue_today", "energy_savings_today", "energy_net_balance_today",
+)
+
 _SENSOR_MAP_TO_CANONICAL: dict[str, str] = {
     # Core
     "pv_power": SENSOR_PV_POWER,
@@ -235,6 +249,25 @@ def _resolve_goodwe_entity(hass: HomeAssistant, entity_id: str) -> str:
     return alt if hass.states.get(alt) is not None else entity_id
 
 
+def has_grid_meter(hass: HomeAssistant, sensor_map: dict[str, Any], brand: str = "") -> bool:
+    """Does anything measure the connection to the grid (or the house itself)?
+
+    A meter that is silent for a while still is one; without any, the import, the export and
+    the use of the house are unknown — not zero.
+    """
+    for key in ("grid_power", "load_power", "current_l1", "current_l2", "current_l3"):
+        entity_id = sensor_map.get(key)
+        if entity_id and (
+            hass.states.get(entity_id) is not None or er.async_get(hass).async_get(entity_id) is not None
+        ):
+            return True
+    if brand == INVERTER_BRAND_GROWATT:
+        from . import growatt_ha
+
+        return growatt_ha.has_grid_meter(hass)
+    return False
+
+
 def build_sensor_map(
     hass: HomeAssistant | None, entry_data: dict[str, Any]
 ) -> dict[str, str]:
@@ -246,6 +279,11 @@ def build_sensor_map(
     resolve_deye = hass is not None and brand == INVERTER_BRAND_DEYE
     if resolve_deye:
         from .deye_ha import resolve_sensor
+    growatt: dict[str, str] = {}
+    if hass is not None and brand == INVERTER_BRAND_GROWATT:
+        from . import growatt_ha
+
+        growatt = growatt_ha.sensors(hass, has_battery(entry_data))
     result: dict[str, str] = {}
     battery = has_battery(entry_data)
     for key in SENSOR_MAP_KEYS:
@@ -258,6 +296,9 @@ def build_sensor_map(
         elif resolve_deye:
             # Deye defaults (sensor.deye_*) predate ha-solarman's names — use its entities
             entity_id = resolve_sensor(hass, key, entity_id, brand_defaults.get(key, ""))
+        elif growatt and entity_id == brand_defaults.get(key, "") and hass.states.get(entity_id) is None:
+            # Growatt defaults (sensor.growatt_*) are no names of growatt_server — use its entities
+            entity_id = growatt.get(key, "")
         result[key] = entity_id
     if hass is not None:
         discover_station(hass, result)
@@ -384,9 +425,7 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _read_power(self, entity_id: str) -> float | None:
         state = self.hass.states.get(entity_id) if entity_id else None
-        if not state or state.state in ("unknown", "unavailable"):
-            return None
-        return _safe_float(state.state)
+        return state_watts(state) if state else None
 
     def _read_total(self, entity_id: str) -> float | None:
         """Read a lifetime energy counter; None if missing/invalid."""
@@ -517,6 +556,11 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 await self._async_update_ledger(raw, computed)
             except Exception as ledger_err:  # noqa: BLE001 — never break the cycle
                 _LOGGER.warning("Energy ledger update failed: %s", ledger_err, exc_info=True)
+            computed["grid_metered"] = has_grid_meter(
+                self.hass, self._sensor_map, self.entry.data.get(CONF_INVERTER_BRAND, ""))
+            self._hide_unmeasured(computed)
+            pump = heat_pump_manager(self.hass)
+            computed["heat_pump"] = pump.brief() if pump is not None else None
 
             # Read the weather station, if there is one
             if self._ecowitt_enabled or any(
@@ -789,7 +833,6 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         try:
             from homeassistant.components.recorder import get_instance
             from homeassistant.components.recorder.statistics import statistics_during_period
-            from homeassistant.helpers import entity_registry as er
 
             fc_id = er.async_get(self.hass).async_get_entity_id(
                 "sensor", DOMAIN, f"{DOMAIN}_{self.entry.entry_id}_pv_forecast_today_total"
@@ -1036,6 +1079,19 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         data["load_night_kwh"] = kpi["load_night_kwh"]
         data["load_pv_to_home_kwh"] = kpi["pv_to_home_kwh"]
 
+    @staticmethod
+    def _hide_unmeasured(data: dict[str, Any]) -> None:
+        """Without a grid meter everything about the house and the grid is unknown, not zero."""
+        if data.get("grid_metered"):
+            return
+        for key in _NEEDS_GRID_METER:
+            if key in data:
+                data[key] = None
+        if data.get("hems_score_details"):
+            # What is left is the PV forecast's accuracy — no mark for the house
+            data["hems_score"] = None
+            data["hems_score_details"] = {**data["hems_score_details"], "score": None, "label": None}
+
     # ── Alerts & daily report ────────────────────────────────────
 
     async def _async_evaluate_alerts(self, raw: dict[str, Any], computed: dict[str, Any]) -> None:
@@ -1085,14 +1141,20 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         title = f"Raport dnia {now.day}.{now.month:02d}"
         if score is not None:
             title += f" — HEMS {score}/100 ({label})"
-        balance = kpi.get("export_revenue_pln", 0) - kpi.get("import_cost_pln", 0)
-        lines = [
-            f"☀️ PV {n(kpi.get('pv_kwh', 0))} kWh · 🏠 zużycie {n(kpi.get('load_kwh', 0))} kWh",
-            (f"🔌 Kupiono {n(kpi.get('import_kwh', 0))} kWh za {n(kpi.get('import_cost_pln', 0), 2)} zł · "
-             f"sprzedano {n(kpi.get('export_kwh', 0))} kWh za {n(kpi.get('export_revenue_pln', 0), 2)} zł"),
-            (f"💰 Bilans {'+' if balance >= 0 else ''}{n(balance, 2)} zł · "
-             f"oszczędność {n(kpi.get('savings_pln', 0), 2)} zł vs. bez instalacji"),
-        ]
+        if kpi.get("load_kwh", 0) is None:
+            lines = [
+                f"☀️ PV {n(kpi.get('pv_kwh', 0))} kWh",
+                "🔌 Zużycie domu i wymiana z siecią: brak pomiaru (instalacja bez licznika sieci)",
+            ]
+        else:
+            balance = kpi.get("export_revenue_pln", 0) - kpi.get("import_cost_pln", 0)
+            lines = [
+                f"☀️ PV {n(kpi.get('pv_kwh', 0))} kWh · 🏠 zużycie {n(kpi.get('load_kwh', 0))} kWh",
+                (f"🔌 Kupiono {n(kpi.get('import_kwh', 0))} kWh za {n(kpi.get('import_cost_pln', 0), 2)} zł · "
+                 f"sprzedano {n(kpi.get('export_kwh', 0))} kWh za {n(kpi.get('export_revenue_pln', 0), 2)} zł"),
+                (f"💰 Bilans {'+' if balance >= 0 else ''}{n(balance, 2)} zł · "
+                 f"oszczędność {n(kpi.get('savings_pln', 0), 2)} zł vs. bez instalacji"),
+            ]
         extras = []
         if kpi.get("peak_battery_pct") is not None:
             source = "z baterii" if self._has_battery else "bez sieci"
@@ -1164,6 +1226,10 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 continue
             state = self.hass.states.get(entity_id)
             val = state.state if state and state.state not in ("unknown", "unavailable") else None
+            if val is not None and key in _POWER_KEYS:
+                watts = state_watts(state)
+                # Only a reading in kW is rewritten, the others stay as the inverter sent them
+                val = val if watts is None or watts == _safe_float(val) else str(watts)
             # Store under the mapped entity_id
             data[entity_id] = val
             # Also store under the canonical SENSOR_* constant so that
@@ -1171,6 +1237,15 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             canonical = _SENSOR_MAP_TO_CANONICAL.get(key)
             if canonical:
                 data[canonical] = val
+
+        brand = self.entry.data.get(CONF_INVERTER_BRAND)
+        if brand == INVERTER_BRAND_GROWATT:
+            from . import growatt_ha
+
+            # One sensor per direction: no single entity to map for the grid and the battery
+            for key, watts in growatt_ha.flows(self.hass, self._has_battery).items():
+                if not self._sensor_map.get(key):
+                    data[_SENSOR_MAP_TO_CANONICAL[key]] = None if watts is None else str(round(watts))
 
         if not self._has_battery:
             data.update(dict.fromkeys(_BATTERY_SOURCES))
@@ -1217,12 +1292,14 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             i_keys = ["current_l1", "current_l2", "current_l3"]
             grid_total = 0.0
             has_any_phase = False
+            measured = False
             phase_powers = []
             for vk, ik in zip(v_keys, i_keys):
                 v_eid = self._sensor_map.get(vk, "")
                 i_eid = self._sensor_map.get(ik, "")
                 v_val = _safe_float(data.get(v_eid)) if v_eid else 0.0
                 i_val = _safe_float(data.get(i_eid)) if i_eid else 0.0
+                measured = measured or (v_val > 100 and bool(i_eid) and data.get(i_eid) is not None)
                 # Minimum 100V to filter garbage data (0.7V etc.)
                 if v_val > 100 and abs(i_val) > 0.01:
                     phase_p = v_val * i_val
@@ -1245,9 +1322,12 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 for canon, pp in zip(phase_canonical, phase_powers):
                     if data.get(canon) is None:
                         data[canon] = str(round(pp))
+            elif measured:
+                data[SENSOR_GRID_POWER_TOTAL] = "0"  # the meter works: nothing flows
 
         # ── Synthetic load_power from energy balance ──
-        if data.get(SENSOR_LOAD_TOTAL) is None:
+        # Without the grid there is no balance: the house may draw any power from it
+        if data.get(SENSOR_LOAD_TOTAL) is None and data.get(SENSOR_GRID_POWER_TOTAL) is not None:
             grid = _safe_float(data.get(SENSOR_GRID_POWER_TOTAL))
             # GoodWe convention: grid+ = export, grid- = import
             # Energy balance: load = PV + battery_discharge + grid_import - grid_export
@@ -1337,7 +1417,11 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # These become HA entities: sensor.smarting_home_*_load_power_computed etc.
         load_raw = _safe_float(raw.get(SENSOR_LOAD_TOTAL))
         data["synthetic_load_power"] = round(load_raw) if load_raw > 0 else None
-        data["synthetic_grid_power"] = round(meter) if meter != 0 else None
+        data["synthetic_grid_power"] = round(meter) if raw.get(SENSOR_GRID_POWER_TOTAL) is not None else None
+        data["synthetic_battery_power"] = (
+            round(_safe_float(raw.get(SENSOR_BATTERY_POWER)))
+            if self._has_battery and raw.get(SENSOR_BATTERY_POWER) is not None else None
+        )
         # Grid frequency — pass through if we computed it
         f_avg = _safe_float(raw.get(SENSOR_GRID_FREQUENCY_L1))
         data["synthetic_grid_frequency"] = round(f_avg, 2) if f_avg > 0 else None
@@ -1345,7 +1429,9 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # —— PV surplus ——
         pv_power = _safe_float(raw.get(SENSOR_PV_POWER))
         load = _safe_float(raw.get(SENSOR_LOAD_TOTAL))
-        data["hems_pv_surplus_power"] = max(pv_power - load, 0)
+        data["hems_pv_surplus_power"] = (
+            max(pv_power - load, 0) if raw.get(SENSOR_LOAD_TOTAL) is not None or pv_power <= 0 else None
+        )
 
         # —— Battery calculations ——
         soc = _safe_float(raw.get(SENSOR_BATTERY_SOC))

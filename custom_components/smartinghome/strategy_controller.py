@@ -28,6 +28,7 @@ from homeassistant.util import dt as dt_util
 
 from . import managed_loads
 from .pl_holidays import tariff_weekday
+from .weather_sources import outdoor_temp
 from .boiler_surplus import BoilerInput, BoilerSurplus
 from .voltage_guard import VoltageGuard, VoltageInput
 from .load_guard import GuardInput, LoadGuard
@@ -166,6 +167,11 @@ _ACTIONS_WITHOUT_BATTERY = frozenset({
 })
 
 
+def _float_or_none(value: Any) -> float | None:
+    """None = not measured (an installation without a grid meter), not 0 W."""
+    return None if value is None else _safe_float(value)
+
+
 def _build_ai_data(data: dict[str, Any], loads: dict[str, str]) -> dict[str, Any]:
     """Translate coordinator entity-ID keys to simplified prompt keys.
 
@@ -174,14 +180,15 @@ def _build_ai_data(data: dict[str, Any], loads: dict[str, str]) -> dict[str, Any
     """
     return {
         "managed_loads": dict(loads),  # only these may be switched (managed_loads.py)
+        "heat_pump": data.get("heat_pump"),
         # Core energy
         "pv_power": _safe_float(data.get(SENSOR_PV_POWER)),
-        "load": _safe_float(data.get(SENSOR_LOAD_TOTAL)),
+        "load": _float_or_none(data.get(SENSOR_LOAD_TOTAL)),
         "battery_soc": _safe_float(data.get(SENSOR_BATTERY_SOC)),
         "battery_power": _safe_float(data.get(SENSOR_BATTERY_POWER)),
         # AI convention: +import / -export (meter reports +export) — same as cron_scheduler
-        "grid_power": -_safe_float(data.get(SENSOR_GRID_POWER_TOTAL)),
-        "pv_surplus": _safe_float(data.get("hems_pv_surplus_power")),
+        "grid_power": None if data.get(SENSOR_GRID_POWER_TOTAL) is None else -_safe_float(data[SENSOR_GRID_POWER_TOTAL]),
+        "pv_surplus": _float_or_none(data.get("hems_pv_surplus_power")),
         "battery_capacity": DEFAULT_BATTERY_CAPACITY,
         # RCE
         "rce_price": _safe_float(data.get(SENSOR_RCE_PRICE)),
@@ -206,7 +213,7 @@ def _build_ai_data(data: dict[str, Any], loads: dict[str, str]) -> dict[str, Any
         "rce_window_arbitrage_margin": data.get("rce_window_arbitrage_margin"),
         # Weather  (from HA weather entity or ecowitt)
         "weather_condition": data.get("weather_condition"),
-        "weather_temp": data.get("weather_temp") or data.get("ecowitt_temp"),
+        "weather_temp": own_temp if (own_temp := outdoor_temp(data)) is not None else data.get("weather_temp"),
         "weather_clouds": data.get("weather_clouds"),
         "weather_humidity": data.get("ecowitt_humidity"),
         "weather_wind_speed": data.get("ecowitt_wind_speed"),
@@ -933,7 +940,10 @@ class StrategyController:
         v_l2 = _safe_float(data.get(SENSOR_GRID_VOLTAGE_L2))
         v_l3 = _safe_float(data.get(SENSOR_GRID_VOLTAGE_L3))
         rce_mwh = _safe_float(data.get(SENSOR_RCE_PRICE))
-        surplus = max(pv - load, 0)
+        # Nobody measures the house: its share of the production is unknown — no surplus to use
+        metered = data.get(SENSOR_LOAD_TOTAL) is not None
+        surplus = max(pv - load, 0) if metered else 0.0
+        load_shown, surplus_shown = (load, surplus) if metered else (None, None)
         forecast_tomorrow = _safe_float(data.get("pv_forecast_tomorrow_total"))
 
         g13_zone = _get_g13_zone(hour, month, weekday)
@@ -1002,7 +1012,7 @@ class StrategyController:
                 "strategy": strategy.value,
                 "strategy_label": AUTOPILOT_STRATEGY_LABELS.get(strategy, ""),
                 "actions": ["⏳ Start — autopilot czeka, aż integracja falownika się uruchomi (do 3 min)"],
-                "soc": soc_shown, "pv": pv, "load": load, "surplus": surplus,
+                "soc": soc_shown, "pv": pv, "load": load_shown, "surplus": surplus_shown,
                 "g13_zone": g13_zone.value, "g13_price": g13_price,
                 "rce_price_mwh": rce_mwh, "ai_reasoning": "",
                 "timestamp": now.strftime("%H:%M:%S"),
@@ -1020,7 +1030,7 @@ class StrategyController:
                 "strategy": strategy.value,
                 "strategy_label": AUTOPILOT_STRATEGY_LABELS.get(strategy, ""),
                 "actions": actions_taken,
-                "soc": soc_shown, "pv": pv, "load": load, "surplus": surplus,
+                "soc": soc_shown, "pv": pv, "load": load_shown, "surplus": surplus_shown,
                 "g13_zone": g13_zone.value, "g13_price": g13_price,
                 "rce_price_mwh": rce_mwh, "ai_reasoning": "",
                 "timestamp": now.strftime("%H:%M:%S"),
@@ -1157,8 +1167,8 @@ class StrategyController:
             "actions": actions_taken,
             "soc": soc_shown,
             "pv": pv,
-            "load": load,
-            "surplus": surplus,
+            "load": load_shown,
+            "surplus": surplus_shown,
             "g13_zone": g13_zone.value,
             "g13_price": g13_price,
             "rce_price_mwh": rce_mwh,
@@ -1197,7 +1207,10 @@ class StrategyController:
         v_l2 = _safe_float(data.get(SENSOR_GRID_VOLTAGE_L2))
         v_l3 = _safe_float(data.get(SENSOR_GRID_VOLTAGE_L3))
         rce_mwh = _safe_float(data.get(SENSOR_RCE_PRICE))
-        surplus = max(pv - load, 0)
+        # Nobody measures the house: its share of the production is unknown — no surplus to use
+        metered = data.get(SENSOR_LOAD_TOTAL) is not None
+        surplus = max(pv - load, 0) if metered else 0.0
+        load_shown, surplus_shown = (load, surplus) if metered else (None, None)
 
         g13_zone = _get_g13_zone(hour, month, weekday)
 
@@ -1256,7 +1269,7 @@ class StrategyController:
             "actions": actions_taken,
             "soc": soc_shown,
             "pv": pv,
-            "surplus": surplus,
+            "surplus": surplus_shown,
             "timestamp": now.strftime("%H:%M:%S"),
         }
 

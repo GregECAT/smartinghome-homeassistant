@@ -396,6 +396,12 @@ class SmartingHomeMeterPanel extends HTMLElement {
       this._renderBody();
     }));
     root.querySelector("#refresh").addEventListener("click", () => { this._vrepTs = 0; this._load(); });
+    root.addEventListener("click", (ev) => {
+      const nav = ev.target.closest && ev.target.closest("[data-nav]");
+      if (!nav) return;
+      history.pushState(null, "", nav.dataset.nav);
+      window.dispatchEvent(new CustomEvent("location-changed", { bubbles: true, composed: true }));
+    });
     this._updateNarrow();
   }
 
@@ -473,23 +479,29 @@ class SmartingHomeMeterPanel extends HTMLElement {
       banners.push(`<div class="banner warn"><b>Uzupełnij ceny z faktury</b> — dla taryfy ${esc(d.tariff.id)} nie ma
         domyślnych stawek. Ustawienia → Ceny z faktury.</div>`);
     }
+    if (d.assumed && d.tariff) {
+      banners.push(`<div class="banner">Panel liczy według taryfy <b>${esc(d.tariff.label)}</b> z ustawień Smarting HOME i cen domyślnych.
+        Sprawdź je z fakturą w <b>Ustawieniach</b> i zapisz.</div>`);
+    }
     const s = this._settings;
     const cm = d.current_month || {};
     const pm = d.previous_month || {};
     const costHidden = d.tariff && d.tariff.needs_input;
     const bl = d.baseload || {};
     const alertW = Number(s.baseload_alert_w) || 0;
-    const blCls = bl.w && alertW && bl.w > alertW * 2 ? "bad" : bl.w && alertW && bl.w > alertW ? "warn" : "";
+    const pumpNight = bl.heat_pump === "included"; // heating the house at night is neither waste nor the same all year
+    const blCls = pumpNight ? "" : bl.w && alertW && bl.w > alertW * 2 ? "bad" : bl.w && alertW && bl.w > alertW ? "warn" : "";
+    const hasLive = s.power_entity || s.pstryk_meter || this._hasPhases();
     const pmFull = pm.total && pm.complete !== false;
     const delta = cm.forecast_total && pmFull ? (cm.forecast_total - pm.total) / pm.total * 100 : null;
 
     const kpis = `
       <div class="grid kpis">
-        <div class="card kpi" id="kpi-live">
+        ${hasLive ? `<div class="card kpi" id="kpi-live">
           <div class="lbl">Moc teraz</div>
           <div class="val" id="live-val">—</div>
-          <div class="note" id="live-note">${s.power_entity || this._hasPhases() ? "" : "Dodaj czujnik mocy w Ustawieniach"}</div>
-        </div>
+          <div class="note" id="live-note"></div>
+        </div>` : this._lastDayKpi(d, costHidden)}
         ${d.exchange ? this._exportKpi(d.exchange.current_month) : ""}
         <div class="card kpi">
           <div class="lbl">Ten miesiąc</div>
@@ -503,9 +515,9 @@ class SmartingHomeMeterPanel extends HTMLElement {
             ${delta !== null && isFinite(delta) && !costHidden ? ` · <span class="${delta > 0 ? "up" : "down"}">${delta > 0 ? "▲" : "▼"} ${this._num(Math.abs(delta), 0)}%</span>` : ""}</div>
         </div>
         <div class="card kpi ${blCls}">
-          <div class="lbl">Stałe obciążenie</div>
+          <div class="lbl">${pumpNight ? "Nocny pobór" : "Stałe obciążenie"}</div>
           <div class="val">${bl.w !== null && bl.w !== undefined ? this._num(bl.w, 0) : "—"}<small>W</small></div>
-          <div class="note">${bl.year_cost ? `≈ ${this._num(bl.year_kwh, 0)} kWh / ${this._zl(bl.year_cost, 0)} rocznie` : "pobór w nocy (1:00–5:00)"}</div>
+          <div class="note">${pumpNight ? "razem z pompą ciepła" : bl.heat_pump === "excluded" ? "bez pompy ciepła · " : ""}${pumpNight ? "" : bl.year_cost ? `≈ ${this._num(bl.year_kwh, 0)} kWh / ${this._zl(bl.year_cost, 0)} rocznie` : "pobór w nocy (1:00–5:00)"}</div>
         </div>
       </div>`;
 
@@ -514,6 +526,8 @@ class SmartingHomeMeterPanel extends HTMLElement {
         ${this._pstrykCompareCard(d.pstryk_compare)}
         ${this._pstrykMeter && (s.pstryk_meter || (this._pstrykMeter.stored_hours || 0) > 0) ? this._pstrykMeterCard(this._pstrykMeter) : ""}
         ${this._costCard(cm, "Koszt w tym miesiącu", costHidden)}
+        ${this._balanceCard(d.balance, costHidden)}
+        ${this._heatPumpCard(d.heat_pump, costHidden)}
         ${this._baseloadCard(bl, alertW)}
         <div class="card wide"><h3>Zużycie dzień po dniu <small>ostatnie 31 dni · strefy taryfy</small></h3><div class="chart" data-chart="daily"></div></div>
         <div class="card wide"><h3>Profil doby <small>średni pobór w każdej godzinie · ostatnie 4 tygodnie</small></h3><div class="chart" data-chart="profile"></div></div>
@@ -525,7 +539,7 @@ class SmartingHomeMeterPanel extends HTMLElement {
         ${pm.kwh ? this._costCard(pm, "Poprzedni miesiąc", costHidden) : ""}
       </div>
       <div class="foot">
-        Źródło: ${esc(d.source.name)} (${esc(d.source.id)})${d.export_source ? ` · eksport: ${esc(d.export_source.name)}` : ""} · dane do ${d.data_until ? esc(d.data_until.replace("T", " ")) : "—"}<br>
+        Źródło: ${esc(d.source.name)} (${esc(d.source.id)})${d.export_source ? ` · eksport: ${esc(d.export_source.name)}` : ""}${d.pv_source ? ` · produkcja: ${esc(d.pv_source.name)}` : ""} · dane do ${d.data_until ? esc(d.data_until.replace("T", " ")) : "—"}<br>
         ${d.cost_basis === "balanced" ? "Koszty liczone od poboru po bilansowaniu godzinowym (import − eksport w każdej godzinie), jak w net-billingu.<br>" : ""}
         ${ep.source === "pstryk" ? `Energia wyceniona co godzinę cenami Pstryk (brutto ÷ 1,23)${ep.includes_distribution ? " — cena traktowana jako zawierająca dystrybucję" : ", dystrybucja z taryfy"}.<br>` : ""}
         Kwoty ${this._showGross ? "brutto (z VAT 23%)" : "netto"} · ceny z Ustawień panelu (domyślnie taryfy TAURON 2026) ·
@@ -725,12 +739,74 @@ class SmartingHomeMeterPanel extends HTMLElement {
       <div class="stack">${bar}</div><div class="rows">${zoneRows}${money}</div>${partial}</div>`;
   }
 
+  // No live meter: the last day the meter has sent whole (eLicznik is a day late)
+  _lastDayKpi(d, costHidden) {
+    const day = (d.daily || []).filter((x) => (x.hours === undefined || x.hours >= 23) && x.kwh !== null).pop();
+    const date = day ? day.date.slice(8, 10) + "." + day.date.slice(5, 7) : "";
+    return `<div class="card kpi"><div class="lbl">Ostatni pełny dzień</div>
+      <div class="val">${day ? this._num(day.kwh, 1) : "—"}<small>kWh</small></div>
+      <div class="note">${day ? `${date}${costHidden ? "" : ` · ${this._zl(day.variable)}`} · pobór z sieci` : "licznik nie przysłał jeszcze całego dnia"}</div></div>`;
+  }
+
+  // The house behind the meter: roof, self-consumption, what the sun has saved (meter_house.py)
+  _balanceCard(b, costHidden) {
+    const now = b && b.current_month, before = b && b.previous_month;
+    if (!now && !before) return "";
+    const m = now || before;
+    const pct = (v) => (v === null || v === undefined ? "—" : `${this._num(v, 0)}%`);
+    const row = (label, v, note = "") => `<div class="row"><span class="k">${label}${note ? ` <span class="muted">${note}</span>` : ""}</span><span class="v">${v}</span></div>`;
+    const share = m.house_kwh > 0 ? Math.min(100, m.self_kwh / m.house_kwh * 100) : 0;
+    return `<div class="card"><h3>Bilans domu <small>${now ? "ten miesiąc" : "poprzedni miesiąc"} · ${Math.round(m.hours / 24)} dni z danymi</small></h3>
+      <div class="stack"><span style="width:${share}%;background:#f7b731" title="ze słońca"></span><span style="width:${100 - share}%;background:#3b82c4" title="z sieci"></span></div>
+      <div class="legend"><span><i style="background:#f7b731"></i>ze słońca</span><span><i style="background:#3b82c4"></i>z sieci</span></div>
+      <div class="rows" style="margin-top:8px">
+        ${row("<b>Zużycie domu</b>", `<b>${this._num(m.house_kwh, 1)} kWh</b>`)}
+        ${row("Produkcja fotowoltaiki", `${this._num(m.production_kwh, 1)} kWh`)}
+        ${row("Zużyte od razu w domu", `${this._num(m.self_kwh, 1)} kWh`)}
+        ${row("Oddane do sieci", `${this._num(m.export_kwh, 1)} kWh`)}
+        ${row("Autarkia", pct(m.autarky_pct), "ile zużycia pokryło słońce")}
+        ${row("Autokonsumpcja", pct(m.self_pct), "ile produkcji zostało w domu")}
+        ${costHidden ? "" : `<div class="row total"><span class="k" style="color:#e0e6ed">Zaoszczędzone dzięki zużyciu na miejscu</span><span class="v">${this._zl(m.saved)}</span></div>`}
+        ${now && before ? row("Poprzedni miesiąc", `${this._num(before.house_kwh, 0)} kWh · autarkia ${pct(before.autarky_pct)}`) : ""}
+      </div>
+      <div class="hint">Liczone tylko z godzin, które licznik już przysłał. Rozliczenie energii oddanej (depozyt) nie jest tu wliczone.</div></div>`;
+  }
+
+  // The heat pump's own counter; its costs come gross from heat_pump.py
+  _heatPumpCard(hp, costHidden) {
+    if (!hp) return "";
+    const PERIODS = [["today", "Dzisiaj"], ["yesterday", "Wczoraj"], ["last7", "Ostatnie 7 dni"], ["month", "Ten miesiąc"], ["prev_month", "Poprzedni miesiąc"]];
+    const rows = PERIODS.map(([key, label]) => {
+      const p = (hp.periods || {})[key];
+      if (!p || !p.days) return "";
+      const part = key === "last7" && p.days < 7 ? ` <span class="muted">(${p.days} z danymi)</span>` : "";
+      return `<div class="row"><span class="k">${label}${part}</span><span class="v">${this._num(p.el, 1)} kWh${costHidden ? "" : ` · ${this._zl(p.cost / 1.23)}`}</span></div>`;
+    }).join("");
+    const share = hp.share
+      ? `<div class="row total"><span class="k" style="color:#e0e6ed">Udział w zużyciu domu</span><span class="v">${this._num(hp.share.pct, 0)}%</span></div>
+         <div class="hint">Z ${hp.share.days} dni, które mają i pompa, i licznik: ${this._num(hp.share.pump_kwh, 1)} z ${this._num(hp.share.house_kwh, 1)} kWh.</div>`
+      : `<div class="hint">Udział w zużyciu domu pojawi się, gdy licznik i pompa będą miały wspólne pełne dni.</div>`;
+    return `<div class="card"><h3>♨️ ${esc(hp.name || "Pompa ciepła")} <small>prąd pobrany przez pompę</small></h3>
+      <div class="rows">${rows || `<div class="hint">Pierwsze dane pojawią się po godzinie pracy.</div>`}${share}</div>
+      <div class="actions" style="justify-content:flex-start;margin-top:10px"><button type="button" class="btn" data-nav="${esc(hp.url)}">Otwórz panel pompy</button></div></div>`;
+  }
+
   _baseloadCard(bl, alertW) {
     if (!bl || bl.w === null || bl.w === undefined) {
       return `<div class="card"><h3>Stałe obciążenie</h3><div class="hint">Pojawi się po pierwszych nocach z danymi z licznika.</div></div>`;
     }
+    if (bl.heat_pump === "included") {
+      return `<div class="card"><h3>Pobór w nocy <small>razem z pompą ciepła</small></h3>
+        <div class="rows">
+          <div class="row"><span class="k">W nocy (1:00–5:00, mediana)</span><span class="v"><b>${this._num(bl.w, 0)} W</b></span></div>
+          <div class="row"><span class="k">Średnio w dni wolne</span><span class="v">${this._num(bl.free_day_avg_w, 0)} W</span></div>
+          <div class="row"><span class="k">Średnio w godzinach pracy (8–16)</span><span class="v">${this._num(bl.work_hours_avg_w, 0)} W</span></div>
+        </div>
+        <div class="hint">W sezonie nocny pobór to głównie ogrzewanie, więc panel nie liczy z niego kosztu na cały rok.
+          Gdy zbierze się kilka nocy z pomiarem pompy, pokaże tu samo stałe obciążenie domu.</div></div>`;
+    }
     const over = alertW && bl.w > alertW;
-    return `<div class="card"><h3>Stałe obciążenie <small>urządzenia pracujące całą dobę</small></h3>
+    return `<div class="card"><h3>Stałe obciążenie <small>${bl.heat_pump === "excluded" ? "bez pompy ciepła" : "urządzenia pracujące całą dobę"}</small></h3>
       <div class="rows">
         <div class="row"><span class="k">W nocy (1:00–5:00, mediana)</span><span class="v"><b>${this._num(bl.w, 0)} W</b></span></div>
         <div class="row"><span class="k">Średnio w dni wolne</span><span class="v">${this._num(bl.free_day_avg_w, 0)} W</span></div>
@@ -1160,6 +1236,8 @@ class SmartingHomeMeterPanel extends HTMLElement {
             ${(s.export_stats || []).length ? sumLine("export_stats", "Energia oddana — suma liczników faz") : `
             <label class="f" style="grid-column:1/-1">Energia oddana do sieci (statystyka kWh) <span class="h">opcjonalnie — prosument, np. mikroinstalacja bez integracji falownika</span>
               <select name="export_stat"><option value="">— brak —</option>${opts(d.energy_all, s.export_stat)}</select></label>`}
+            <label class="f" style="grid-column:1/-1">Produkcja fotowoltaiki (statystyka kWh) <span class="h">do bilansu domu — bez magazynu energii</span>
+              <select name="pv_stat"><option value="">automatycznie (panel Energia w Home Assistant)</option>${opts(d.energy_all, s.pv_stat)}</select></label>
             <label class="f" style="grid-column:1/-1">Energia bierna pobrana (statystyka kvarh) <span class="h">opcjonalnie — tg φ w miesiącu</span>
               <select name="reactive_energy_stat"><option value="">— brak —</option>${opts(d.reactive_stats, s.reactive_energy_stat)}</select></label>
             <label class="f" style="grid-column:1/-1"><span><input type="checkbox" name="balance_hourly" style="width:auto"${s.balance_hourly !== false ? " checked" : ""}>
@@ -1244,7 +1322,7 @@ class SmartingHomeMeterPanel extends HTMLElement {
   _bindSettings() {
     const f = this.shadowRoot.querySelector("#f");
     if (!f) return;
-    const fields = ["site_kind", "tariff", "energy_price", "energy_stat", "export_stat", "reactive_energy_stat",
+    const fields = ["site_kind", "tariff", "energy_price", "energy_stat", "export_stat", "pv_stat", "reactive_energy_stat",
       "power_sign", "voltage_source", ...LIVE_ROLES.map((r) => r[0])];
     const read = () => {
       const s = this._draft;

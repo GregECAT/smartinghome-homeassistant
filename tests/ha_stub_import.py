@@ -61,12 +61,18 @@ class Schema:
         self.schema = schema or {}
 
 
+class CoordinatorEntity(AnyHA):
+    """A class of its own: entities inherit from it and from a second Home Assistant class."""
+
+
 class _StubModule(types.ModuleType):
     def __getattr__(self, name):
         if name.startswith("__"):
             raise AttributeError(name)
         if name == "callback":
             return lambda func: func
+        if name == "CoordinatorEntity":
+            return CoordinatorEntity
         return AnyHA
 
 

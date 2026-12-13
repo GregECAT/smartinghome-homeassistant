@@ -364,6 +364,14 @@ async def async_setup_entry(
     except Exception as err:  # noqa: BLE001
         _LOGGER.warning("Heating module not started: %s", err)
 
+    # Heat pump (found by itself among the entities; own loop, own sidebar panel)
+    try:
+        from .heat_pump_ha import async_start as _start_heat_pump
+
+        await _start_heat_pump(hass)
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.warning("Heat pump module not started: %s", err)
+
     # Installation showcase (opt-in, off by default — settings "showcase")
     if "_showcase" not in hass.data[DOMAIN]:
         from .showcase_service import ShowcasePublisher
@@ -540,8 +548,12 @@ async def async_unload_entry(
         from .heating_ha import async_stop as _stop_heating, unregister_entry as _heating_unregister
 
         _heating_unregister(hass, entry.entry_id)
+        from .heat_pump_ha import async_stop as _stop_heat_pump, unregister_entry as _heat_pump_unregister
+
+        _heat_pump_unregister(hass, entry.entry_id)
         if not any(k for k in hass.data[DOMAIN] if not str(k).startswith("_")):
             await _stop_heating(hass)
+            await _stop_heat_pump(hass)
             updater = hass.data[DOMAIN].pop("_auto_updater", None)
             if updater:
                 updater.stop()

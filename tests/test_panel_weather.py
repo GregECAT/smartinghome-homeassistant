@@ -164,6 +164,35 @@ def test_overview_label_follows_the_value():
     assert _node(_house() + label) == ["💧 Wilgotność", "☁️ Zachmurzenie"]
 
 
+# ── one thermometer outside: the heat pump's, or any other that the user has mapped ──
+_ONE = """
+      const map = p._hass.states['sensor.x_sensor_map'].attributes;
+      const label = { textContent: '' };
+      p.shadowRoot.querySelector = () => ({ closest: () => ({ querySelector: () => label }) });
+      const see = () => { p._renderOverviewWeather(); p._renderEnergyWeather();
+        return [p.texts['v-weather'], p.texts['v-clouds'], label.textContent, p.texts['v-energy-temp']]; };
+"""
+FORECAST = ["8°C", "90%", "☁️ Zachmurzenie", "7.6°C"]
+
+
+def test_the_thermometer_of_the_heat_pump_replaces_the_forecasts_temperature():
+    house = _house({}, mapped=False, settings="{ecowitt_enabled: false}") + _ONE
+    assert _node(house + "return [see(), (p._hp = {outdoor_c: -0.5}, see()), (p._hp = {outdoor_c: null}, see())];") == [
+        FORECAST, ["-0.5°C", "90%", "☁️ Zachmurzenie", "-0.5°C"], FORECAST]
+
+
+def test_a_single_mapped_thermometer_is_shown_without_pretending_to_be_a_station():
+    house = _house({"temp": 0.2}, mapped=False, settings="{ecowitt_enabled: false}") + _ONE + """
+      map.local_temp = 'sensor.gw2000a_temp'; p._hp = {outdoor_c: 5};"""
+    assert _node(house + "return [see(), p._oneThermometer()];") == [["0.2°C", "90%", "☁️ Zachmurzenie", "0.2°C"], True]
+    assert _node(_house() + _ONE + "return p._oneThermometer();") is False
+
+
+def test_a_station_still_wins_over_the_heat_pump():
+    out = _node(_house() + _ONE + "p._hp = {outdoor_c: 5}; return see();")
+    assert out[:3] == ["12°C", "81%", "💧 Wilgotność"]
+
+
 def test_energy_tab_shows_the_houses_forecast():
     texts = _node(_house() + "p._renderEnergyWeather(); return p.texts;")
     assert texts == {
@@ -179,9 +208,10 @@ def test_energy_tab_without_accuweather_or_any_forecast():
 
 
 def test_autopilot_context_shows_the_houses_forecast():
-    out = _node(_house() + """p._shN = () => null; p._rceN = () => null; p._getTariffInfo = () => ({});
-      p._updateAutopilotContext(); return [els['ap-ctx-temp'].textContent, els['ap-ctx-clouds'].textContent];""")
-    assert out == ["7.6°C", "90%"]
+    show = """p._shN = () => null; p._rceN = () => null; p._getTariffInfo = () => ({});
+      p._updateAutopilotContext(); return [els['ap-ctx-temp'].textContent, els['ap-ctx-clouds'].textContent];"""
+    assert _node(_house(**HOUSES["no station"]) + show) == ["7.6°C", "90%"]
+    assert _node(_house() + show) == ["12.3°C", "90%"]      # the thermometer at the house wins, as in the AI prompt
 
 
 def test_forecast_strip_uses_the_houses_accuweather():

@@ -23,7 +23,7 @@ from homeassistant.core import HomeAssistant
 
 from .ai_advisor import AIAdvisor, is_ai_error
 from .const import DOMAIN
-from .weather_sources import accuweather_sensors, forecast_entity
+from .weather_sources import accuweather_sensors, forecast_entity, outdoor_temp
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -86,6 +86,8 @@ class AICronScheduler:
                 weather_data["weather_temp"] = weather_entity.attributes.get("temperature")
                 weather_data["weather_clouds"] = weather_entity.attributes.get("cloud_coverage")
                 weather_data["weather_condition"] = weather_entity.state
+            if (own_temp := outdoor_temp(raw)) is not None:
+                weather_data["weather_temp"] = own_temp
             accuweather = accuweather_sensors(self.hass)
             today = (accuweather.get("days") or [{}])[0]
             for key, entity_id in (
@@ -121,6 +123,7 @@ class AICronScheduler:
             "pv_power": raw.get("sensor.pv_power"),
             "grid_power": grid_for_ai,
             "has_battery": raw.get("has_battery", True),
+            "heat_pump": raw.get("heat_pump"),
             "battery_soc": raw.get("sensor.battery_state_of_charge"),
             "battery_power": raw.get("sensor.battery_power"),
             "load": raw.get("sensor.load"),

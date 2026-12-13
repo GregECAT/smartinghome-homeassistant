@@ -687,6 +687,8 @@ FEATURE_PV_STRINGS_10: Final = "pv_strings_10"  # up to 10 PV strings (FREE: 4)
 # controls the valve by the weather curve and by hand; PRO adds:
 FEATURE_HEATING_AUTO: Final = "heating_auto"  # room correction of the curve (reference room sensor)
 FEATURE_HEATING_ADVISOR: Final = "heating_advisor"  # building model, "light by", how much wood, season report
+# Heat pump (heat_pump_*.py): FREE reads, keeps the energy book, warns and changes settings by hand; PRO adds:
+FEATURE_HEAT_PUMP_AUTO: Final = "heat_pump_auto"  # set-points by the tariff, the sun and the time of day
 
 PRO_FEATURES: Final = frozenset({
     FEATURE_AI,
@@ -701,6 +703,7 @@ PRO_FEATURES: Final = frozenset({
     FEATURE_PV_STRINGS_10,
     FEATURE_HEATING_AUTO,
     FEATURE_HEATING_ADVISOR,
+    FEATURE_HEAT_PUMP_AUTO,
 })
 FREE_FEATURES: Final = frozenset()  # gated features enabled without a license: none
 

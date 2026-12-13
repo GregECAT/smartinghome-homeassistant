@@ -291,6 +291,46 @@
       },
       "heating_building_ua": {
         "name": "Straty ciepła budynku"
+      },
+      "heat_pump_state": {
+        "name": "Stan pompy ciepła",
+        "state": {
+          "nodata": "Brak danych",
+          "fault": "Usterka",
+          "blocked": "Praca zablokowana",
+          "off": "Wyłączona",
+          "defrost": "Odszrania się",
+          "disinfection": "Dezynfekcja wody",
+          "dhw": "Grzeje wodę",
+          "heating": "Grzeje dom",
+          "running": "Pracuje",
+          "heater": "Grzeje grzałka",
+          "idle": "Czeka"
+        }
+      },
+      "heat_pump_cop": {
+        "name": "COP teraz"
+      },
+      "heat_pump_cop_today": {
+        "name": "COP dzisiaj"
+      },
+      "heat_pump_energy": {
+        "name": "Zużyta energia elektryczna"
+      },
+      "heat_pump_heat": {
+        "name": "Wytworzone ciepło"
+      },
+      "heat_pump_energy_today": {
+        "name": "Prąd dzisiaj"
+      },
+      "heat_pump_cost_today": {
+        "name": "Koszt dzisiaj"
+      },
+      "heat_pump_starts_today": {
+        "name": "Włączenia sprężarki dzisiaj"
+      },
+      "heat_pump_run_today": {
+        "name": "Czas pracy dzisiaj"
       }
     },
     "binary_sensor": {
@@ -311,6 +351,9 @@
       },
       "heating_dhw_charging": {
         "name": "Pompa CWU pracuje"
+      },
+      "heat_pump_running": {
+        "name": "Sprężarka pracuje"
       }
     },
     "select": {
@@ -321,6 +364,13 @@
           "manual": "Ręczne",
           "auto": "Automatyczne",
           "summer": "Lato (bez grzania domu)"
+        }
+      },
+      "heat_pump_mode": {
+        "name": "Tryb automatyczny",
+        "state": {
+          "off": "Wyłączony",
+          "auto": "Włączony"
         }
       }
     },

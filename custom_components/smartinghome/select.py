@@ -73,6 +73,11 @@ async def async_setup_entry(
     from .heating_ha import register_platform as _heating_platform
 
     _heating_platform(hass, entry, "select", async_add_entities)
+
+    # Heat pump entities (device "Pompa ciepła") — added once a pump is found
+    from .heat_pump_ha import register_platform as _heat_pump_platform
+
+    _heat_pump_platform(hass, entry, "select", async_add_entities)
     _LOGGER.info("Added %d Smarting HOME selects", len(entities))
 
 

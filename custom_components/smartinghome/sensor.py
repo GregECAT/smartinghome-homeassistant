@@ -33,6 +33,9 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
+    CONF_INVERTER_BRAND,
+    INVERTER_BRAND_GROWATT,
+    has_battery,
     DOMAIN,
     MANUFACTURER,
     INTEGRATION_NAME,
@@ -55,7 +58,7 @@ from .const import (
     ICON_LICENSE,
     ICON_TEMPERATURE,
 )
-from .coordinator import SmartingHomeCoordinator, build_sensor_map
+from .coordinator import SmartingHomeCoordinator, build_sensor_map, has_grid_meter
 from .weather_sources import accuweather_sensors, forecast_entity
 
 _LOGGER = logging.getLogger(__name__)
@@ -490,6 +493,14 @@ HEMS_SENSOR_DESCRIPTIONS: list[SensorEntityDescription] = [
         icon=ICON_GRID,
     ),
     SensorEntityDescription(
+        key="synthetic_battery_power",
+        name="Battery Power (Computed)",
+        native_unit_of_measurement=UnitOfPower.WATT,
+        device_class=SensorDeviceClass.POWER,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:home-battery",
+    ),
+    SensorEntityDescription(
         key="synthetic_grid_frequency",
         name="Grid Frequency (Computed)",
         native_unit_of_measurement=UnitOfFrequency.HERTZ,
@@ -519,7 +530,11 @@ async def async_setup_entry(
 
     entities: list[SensorEntity] = []
 
+    # Only Growatt gives the battery in two sensors (charge / discharge) — see growatt_ha.flows
+    one_battery_sensor = entry.data.get(CONF_INVERTER_BRAND) != INVERTER_BRAND_GROWATT or not has_battery(entry.data)
     for description in HEMS_SENSOR_DESCRIPTIONS:
+        if description.key == "synthetic_battery_power" and one_battery_sensor:
+            continue
         entities.append(
             SmartingHomeSensor(
                 coordinator=coordinator,
@@ -537,6 +552,11 @@ async def async_setup_entry(
     from .heating_ha import register_platform as _heating_platform
 
     _heating_platform(hass, entry, "sensor", async_add_entities)
+
+    # Heat pump entities (device "Pompa ciepła") — added once a pump is found
+    from .heat_pump_ha import register_platform as _heat_pump_platform
+
+    _heat_pump_platform(hass, entry, "sensor", async_add_entities)
     _LOGGER.info("Added %d Smarting HOME sensors (incl. sensor map)", len(entities))
 
 
@@ -644,6 +664,8 @@ class SmartingHomeSensorMapSensor(SensorEntity):
     def _build_attributes(self) -> dict[str, Any]:
         """Resolved sensor map (see build_sensor_map) + weather + integration entity_ids."""
         attrs: dict[str, Any] = build_sensor_map(self.hass, self._entry.data)
+        # Nothing measures the grid connection → the panel says so instead of showing 0 W
+        attrs["grid_meter"] = has_grid_meter(self.hass, attrs, self._entry.data.get(CONF_INVERTER_BRAND, ""))
         attrs["weather_entity"] = forecast_entity(self.hass) or ""
         attrs["accuweather"] = accuweather_sensors(self.hass)
         attrs["entity_ids"] = self._resolve_entity_ids()

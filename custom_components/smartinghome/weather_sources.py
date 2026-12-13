@@ -150,6 +150,15 @@ def migrate(hass: HomeAssistant, entry_data: dict[str, Any]) -> dict[str, Any] |
     return {**entry_data, CONF_SENSOR_MAP: {k: v for k, v in saved.items() if k not in foreign}}
 
 
+def outdoor_temp(data: dict[str, Any]) -> float | None:
+    """°C outside by the house's own thermometer (coordinator data): the mapped one, then the heat pump's.
+
+    None — there is none, only the forecast knows. 0.0 is a reading: compare with None.
+    """
+    own = data.get("ecowitt_temp")
+    return own if own is not None else (data.get("heat_pump") or {}).get("outdoor_c")
+
+
 # ── the forecast ────────────────────────────────────────────────────────────
 
 def forecast_entity(hass: HomeAssistant) -> str | None:

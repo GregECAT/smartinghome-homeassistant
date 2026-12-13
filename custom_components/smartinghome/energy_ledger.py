@@ -61,6 +61,13 @@ _FLOW_KEYS = (
     "grid_home", "grid_bat", "charge", "discharge",
     "peak_load", "peak_grid_home",
 )
+# KPIs that only a grid meter can give (see summarise)
+_UNKNOWN_WITHOUT_GRID = (
+    "load_kwh", "load_day_kwh", "load_night_kwh", "import_kwh", "export_kwh", "pv_to_home_kwh",
+    "pv_to_battery_kwh", "pv_to_grid_kwh", "battery_to_home_kwh", "battery_to_grid_kwh", "grid_to_home_kwh",
+    "grid_to_battery_kwh", "import_cost_pln", "export_revenue_pln", "net_cost_pln", "baseline_cost_pln",
+    "savings_pln", "self_consumption_pct",
+)
 RECONCILE_MIN_KWH = 0.3
 FULL_SOC = 99.0  # % — "battery full" for the daily full-time log  # below this the counters and the integration agree
 _STATE_KEYS = ("soc_start", "soc_end", "capacity")  # per-day states, never summed
@@ -249,6 +256,17 @@ class EnergyLedger:
         def miss(key: str) -> float:
             c = counted.get(key)
             return max(0.0, float(c) - v.get(key, 0.0)) if c is not None else 0.0
+
+        if not {k for k, c in counted.items() if c is not None} - {"pv"}:
+            # No grid meter: only the production is known, not where it went
+            pv = miss("pv")
+            if pv < RECONCILE_MIN_KWH:
+                return {}
+            rec.add("pv", pv)
+            self._topup_mppt(rec, mppt_weights)
+            v["covered_min"] = max(v.get("covered_min", 0.0), elapsed_min)
+            self._dirty = True
+            return {"pv": pv}
 
         pv, load = miss("pv"), miss("load")
         chg, dis = miss("charge"), miss("discharge")
@@ -504,6 +522,10 @@ class EnergyLedger:
             out["battery_efficiency_pct"] = None
         out["coverage_h"] = round(v.get("covered_min", 0.0) / 60, 1)
         out["pv_mppt_kwh"] = [round(v.get(f"mppt{i}", 0.0), 2) for i in range(1, 5) if f"mppt{i}" in v]
+        if pv > 0.05 and not any(v.get(k) for k in ("load", "import", "export")):
+            # Production only (no grid meter): the rest of the day is unknown, not zero
+            for key in _UNKNOWN_WITHOUT_GRID:
+                out[key] = None
         if "days" in v:
             out["days"] = int(v["days"])
         return out

@@ -29,6 +29,7 @@ from .ai_providers import (
     async_complete,
     mask_key,
 )
+from .heat_pump import prompt_lines as heat_pump_lines
 from .const import (
     AI_GEMINI_MODEL,
     AI_CLAUDE_MODEL,
@@ -353,6 +354,8 @@ class AIAdvisor:
         # GoodWe convention: NEGATIVE=charging (into battery), POSITIVE=discharging (from battery)
         # grid_power after inversion: POSITIVE=import, NEGATIVE=export (AI convention)
         raw_grid = data.get('grid_power', 0)
+        # No grid meter: the house, the surplus and the exchange are unknown, not 0 W
+        metered = not ("load" in data and data["load"] is None and raw_grid is None)
         try:
             grid_for_ai = float(raw_grid) if raw_grid is not None else 0
         except (ValueError, TypeError):
@@ -388,11 +391,13 @@ class AIAdvisor:
             "",
             "## Stan aktualny",
             f"- Produkcja PV: {data.get('pv_power', 0)} W",
-            f"- Sieć: {grid_state}",
+            *([f"- Sieć: {grid_state}"] if metered else [
+                "- Instalacja bez licznika sieci — zużycie domu, nadwyżka PV i wymiana z siecią nie są mierzone; "
+                "nie podawaj ich i nie zgaduj"]),
             *([f"- Bateria SOC: {data.get('battery_soc', 0)}%", f"- Bateria: {battery_state}"] if battery else [
                 "- Instalacja bez magazynu energii — nie proponuj ładowania, rozładowania ani arbitrażu baterią"]),
-            f"- Zużycie domu (Load): {data.get('load', 0)} W",
-            f"- Nadwyżka PV: {data.get('pv_surplus', 0)} W",
+            *([f"- Zużycie domu (Load): {data.get('load', 0)} W",
+               f"- Nadwyżka PV: {data.get('pv_surplus', 0)} W"] if metered else []),
             "",
             "## Weather",
             f"- Temperature: {data.get('weather_temp', 'N/A')}°C",
@@ -403,6 +408,9 @@ class AIAdvisor:
             f"- UV Index: {data.get('uv_index', 'N/A')}",
             "",
         ]
+        pump = heat_pump_lines(data.get("heat_pump"))
+        if pump:
+            lines.extend([*pump, ""])
 
         # Tariff section — dynamic or tariff plan
         # Provider chosen in the panel (cached by apply_settings — no file I/O

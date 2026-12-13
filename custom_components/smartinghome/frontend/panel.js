@@ -277,6 +277,29 @@ class SmartingHomePanel extends HTMLElement {
     if (!this._hasBattery && this._activeTab === 'battery') this._switchTab('overview');
   }
 
+  /* ── Installation without a grid meter ───────── */
+  // sensor_map attribute grid_meter (backend: coordinator.has_grid_meter); no key = has a meter
+  get _hasGridMeter() {
+    this._discoverSensorMap();
+    return this._sensorMapAttrs?.grid_meter !== false;
+  }
+
+  // Tiles that need the grid connection measured: without it they show "—" (see _setText)
+  static NEEDS_GRID_METER = new Set([
+    'v-load', 'v-load-day', 'v-load-night', 'v-grid', 'v-grid-import', 'v-grid-export', 'v-surplus', 'v-net-grid',
+    'ov-cost', 'ov-revenue', 'ov-savings', 'ov-balance', 'v-savings', 'v-export-rev', 'v-import-cost', 'v-net-balance',
+    'v-autarky', 'v-selfcons', 'v-en-import-today', 'v-en-export-today', 'v-en-net-today', 'v-en-load-power',
+    'v-en-surplus', 'v-en-autarky', 'v-en-selfcons', 'v-en-home-from-pv', 'v-en-net-grid',
+    'roi-import', 'roi-export', 'roi-selfuse', 'roi-cost', 'roi-revenue', 'roi-savings', 'roi-balance', 'roi-autarky', 'roi-selfcons',
+    ...['d', 'w', 'm', 'y'].flatMap(k => [`roi-tbl-imp-${k}`, `roi-tbl-exp-${k}`, `roi-tbl-bal-${k}`]),
+    'hist-import-val', 'hist-export-val', 'hist-selfuse-val', 'hist-cost-val', 'hist-rev-val', 'hist-sav-val', 'hist-bal-val',
+    'hist-autarky-val', 'hist-selfcons-val', 'at-meter-import', 'at-meter-export', 'at-meter-status',
+    'hac-gg-grid', 'hac-ps-grid', 'hac-sb-sur', 'hac-sa-sur', 'hac-ss-sur', 'hac-rpt-bal',
+  ]);
+
+  // .needs-grid-meter is hidden, .only-no-grid-meter shown (CSS on :host)
+  _applyMeterView() { this.toggleAttribute('no-grid-meter', !this._hasGridMeter); }
+
   /* ── Loads the Autopilot may switch (backend: managed_loads.py) ── */
   // '' = not chosen: the Autopilot does not use that load and its cards are hidden
   get _loads() {
@@ -323,7 +346,7 @@ class SmartingHomePanel extends HTMLElement {
     if (tab === 'hems') { this._updateHEMSArbitrage(); this._loadForecastStatus(); }
     if (tab === 'tariff') { this._loadDeposit(); }
     if (tab === 'battery') { this._loadFullLog(); }
-    if (tab === 'settings') { this._loadAutoUpdate(); this._loadGrid(); this._loadShowcase(); this._loadHeating(); }
+    if (tab === 'settings') { this._loadAutoUpdate(); this._loadGrid(); this._loadShowcase(); this._loadHeating(); this._loadHeatPump(); }
     if (tab === 'energy') { this._loadVoltageReport(); }
     if (tab === 'history') { this._updateHistoryTab(); }
     if (tab === 'autopilot') { this._updateAutopilot(); }
@@ -389,6 +412,12 @@ class SmartingHomePanel extends HTMLElement {
   _s(id) { return id && this._hass?.states[id] ? this._hass.states[id].state : null; }
   // Weather of this house — the entities are found by the backend (weather_sources.py)
   _station(reading) { return this._n(this._m(`local_${reading}`)); }  // own weather station; null = no data
+  _oneThermometer() { return !!this._m('local_temp') && !this._m('local_humidity'); }  // mapped, but no station
+  // Outside, °C: the own station or thermometer, then the heat pump's sensor; null = only the forecast knows
+  _outdoorTemp() {
+    const own = this._settings.ecowitt_enabled || this._oneThermometer() ? this._station('temp') : null;
+    return own ?? this._hp?.outdoor_c ?? null;
+  }
   _weather() { return this._hass?.states?.[this._m('weather_entity')] || null; }
   _accuweather() {  // {realfeel, days: [{sun, uv, realfeel_max, condition, wind}]} — values, null = no data
     const value = (id) => { const v = this._s(id); return v === 'unavailable' || v === 'unknown' ? null : v; };
@@ -446,13 +475,19 @@ class SmartingHomePanel extends HTMLElement {
       if (corrected !== null) return corrected;
     }
     // Try native entity from sensor_map first
-    const native = this._n(this._m(k));
-    if (native !== null) return native;
+    const entity = this._m(k);
+    const native = this._n(entity);
+    if (native !== null) {
+      // Some inverters report their power in kW (Growatt MIX); the panel works in W
+      const unit = /_power$/.test(k) ? this._hass?.states?.[entity]?.attributes?.unit_of_measurement : null;
+      return unit === 'kW' ? native * 1000 : native;
+    }
     // Fallback: for critical sensors missing in some brands (Sofar),
     // try SmartingHOME computed/synthetic sensors
     const syntheticMap = {
       'load_power': 'synthetic_load_power',
       'grid_power': 'synthetic_grid_power',
+      'battery_power': 'synthetic_battery_power',  // Growatt: charge and discharge are two sensors
       'grid_frequency': 'synthetic_grid_frequency',
     };
     if (syntheticMap[k]) {
@@ -572,7 +607,10 @@ class SmartingHomePanel extends HTMLElement {
       loadVal: z(k.load_kwh), days: k.days, hasData: true, kpi: k,
     };
   }
-  _setText(id, val) { const el = this.shadowRoot.getElementById(id); if (el) el.textContent = val; }
+  _setText(id, val) {
+    const el = this.shadowRoot.getElementById(id);
+    if (el) el.textContent = SmartingHomePanel.NEEDS_GRID_METER.has(id) && !this._hasGridMeter ? "—" : val;
+  }
   _callService(domain, service, data = {}) { if (this._hass) this._hass.callService(domain, service, data); }
   // Show call result on the button itself (⏳ → ✅ / ❌ message), restore after a few seconds
   _flashButton(btn, ok, msg = "") {
@@ -1031,6 +1069,109 @@ class SmartingHomePanel extends HTMLElement {
 
   _openHeating() {
     history.pushState(null, '', '/smartinghome-ogrzewanie');
+    window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } }));
+  }
+
+  /* ── Heat pump (panel "Pompa ciepła": frontend/heat_pump.js): tile on the start page, card in settings ── */
+  async _updateHeatPumpTile() {
+    if (this._activeTab && this._activeTab !== 'overview') return;
+    const now = Date.now();
+    if (!this._hass?.connection || (this._hpAt && now - this._hpAt < 30000)) return;
+    this._hpAt = now;
+    try {
+      this._hp = await this._hass.connection.sendMessagePromise({ type: 'smartinghome/heat_pump/brief' });
+    } catch (e) {
+      this._hp = null;      // a backend without the module, or not started yet
+    }
+    this._renderHeatPumpTile();
+  }
+
+  _renderHeatPumpTile() {
+    const el = this.shadowRoot.getElementById('ov-heat-pump');
+    if (!el) return;
+    const b = this._hp;
+    el.style.display = b ? '' : 'none';
+    if (!b) { el.innerHTML = ''; return; }
+    const n = (v, d = 1) => Number(v).toLocaleString('pl-PL', { minimumFractionDigits: d, maximumFractionDigits: d });
+    const on = ['dhw', 'heating', 'running', 'disinfection', 'defrost', 'heater'].includes(b.state.key);
+    const bad = ['fault', 'nodata'].includes(b.state.key);
+    const cell = (label, value, sub = '') => `
+      <div style="background:rgba(255,255,255,0.04); border-radius:10px; padding:10px; min-width:0">
+        <div style="font-size:10px; color:#94a3b8">${label}</div>
+        <div style="font-size:18px; font-weight:800; color:#f8fafc; margin-top:2px">${value}</div>
+        ${sub ? `<div style="font-size:10px; color:#94a3b8; margin-top:2px">${sub}</div>` : ''}
+      </div>`;
+    const cells = [
+      b.power_w != null ? cell('Pobór teraz', `${n(b.power_w / 1000)} kW`, b.heat_w ? `oddaje ${n(b.heat_w / 1000)} kW ciepła` : '') : '',
+      b.cop != null || b.cop_today != null ? cell(b.cop != null ? 'COP teraz' : 'COP dzisiaj', n(b.cop ?? b.cop_today),
+        b.cop != null && b.cop_today != null ? `dzisiaj ${n(b.cop_today)}` : '') : '',
+      b.dhw_c != null ? cell('Ciepła woda', `${n(b.dhw_c)} °C`) : '',
+      b.buffer_c != null ? cell('Bufor', `${n(b.buffer_c)} °C`) : '',
+      cell('Prąd dzisiaj', `${n(b.el_today)} kWh`, `${n(b.cost_today, 2)} zł`),
+    ].join('');
+    const alarms = (b.alarms || []).map(a => `<div style="margin-top:8px; font-size:12px; color:${a.level === 'critical' ? '#e74c3c' : '#f7b731'}">
+      ${a.level === 'critical' ? '🔴' : '🟠'} ${this._esc(a.title)}</div>`).join('');
+    el.innerHTML = `
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:10px">
+        <div class="card-title" style="margin:0">♨️ ${this._esc(b.name)}
+          <span style="font-size:12px; font-weight:600; color:${bad ? '#e74c3c' : on ? '#2ecc71' : '#94a3b8'}; margin-left:8px">● ${this._esc(b.state.label)}</span>
+          ${b.mode === 'auto' ? '<span style="font-size:11px; color:#94a3b8; margin-left:8px">tryb automatyczny</span>' : ''}</div>
+        <button onclick="this.getRootNode().host._openHeatPump()" style="background:rgba(0,212,255,0.12);color:#00d4ff;border:1px solid rgba(0,212,255,0.35);border-radius:8px;padding:6px 14px;font-weight:700;cursor:pointer">Otwórz panel</button>
+      </div>
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:8px">${cells}</div>${alarms}`;
+  }
+
+  async _loadHeatPump() {
+    if (!this.shadowRoot.getElementById('hp-content') || !this._hass?.connection) return;
+    try {
+      this._hpCfg = await this._hass.connection.sendMessagePromise({ type: 'smartinghome/heat_pump/status' });
+    } catch (e) {
+      this._hpCfg = { error: e.message || e.code || String(e) };
+    }
+    this._renderHeatPumpCard();
+  }
+
+  _renderHeatPumpCard() {
+    const el = this.shadowRoot.getElementById('hp-content');
+    if (!el) return;
+    const r = this._hpCfg || {};
+    if (r.error) { el.innerHTML = `<span style="color:#e74c3c">${this._esc(r.error)}</span>`; return; }
+    const admin = this._hass?.user?.is_admin !== false;
+    const btn = (label, on, color) => admin
+      ? `<button onclick="this.getRootNode().host._setHeatPump(${on})" style="background:${color};color:#0f172a;border:none;border-radius:6px;padding:6px 14px;font-weight:700;cursor:pointer">${label}</button>`
+      : '';
+    if (r.enabled) {
+      el.innerHTML = `
+        <div style="margin-bottom:8px">Panel <b>${this._esc(r.config?.name || 'Pompa ciepła')}</b> jest w menu bocznym Home Assistant:
+          stan i temperatury, zużycie prądu i koszt, COP, sterowanie i tryb automatyczny.
+          ${r.status?.state?.label ? `Teraz: <b>${this._esc(r.status.state.label)}</b>.` : ''}</div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap">
+          <button onclick="this.getRootNode().host._openHeatPump()" style="background:#00d4ff;color:#0f172a;border:none;border-radius:6px;padding:6px 14px;font-weight:700;cursor:pointer">Otwórz panel</button>
+          ${btn('Ukryj pompę', false, '#94a3b8')}
+        </div>`;
+      return;
+    }
+    el.innerHTML = `
+      <div style="margin-bottom:8px">${r.detected
+        ? 'Pompa jest w Home Assistant, ale jej panel jest ukryty.'
+        : `Nie widzę pompy ciepła w Home Assistant. Najpierw dodaj integrację jej producenta, a panel pojawi się sam.
+           Jeśli pompa już jest w Home Assistant, pokaż panel i wskaż jej encje w zakładce Ustawienia.`}</div>
+      ${btn('Pokaż panel pompy', true, '#f7b731')}`;
+  }
+
+  async _setHeatPump(on) {
+    try {
+      this._hpCfg = await this._hass.connection.sendMessagePromise({
+        type: 'smartinghome/heat_pump/save', config: on ? { enabled: true, show: true } : { enabled: false, show: false } });
+    } catch (e) {
+      this._hpCfg = { error: e.message || e.code || String(e) };
+    }
+    this._hpAt = 0;
+    this._renderHeatPumpCard();
+  }
+
+  _openHeatPump() {
+    history.pushState(null, '', '/smartinghome-pompa-ciepla');
     window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } }));
   }
 
@@ -2768,6 +2909,8 @@ class SmartingHomePanel extends HTMLElement {
         }
       }
 
+    } else if (ct && !this._hasGridMeter) {
+      ct.innerHTML = '<div style="text-align:center; padding:20px; color:#64748b; font-size:11px">Falownik nie ma licznika sieci, więc zużycie domu nie jest znane i nie ma czego porównać. Rzeczywiste koszty i porównanie taryf: panel „Energia i koszty”.</div>';
     } else if (ct && yearlyPV === 0) {
       ct.innerHTML = '<div style="text-align:center; padding:20px; color:#64748b; font-size:11px">Brak danych PV — zmień okres na "Miesiąc" lub "Rok" aby zobaczyć porównanie.</div>';
     }
@@ -2780,7 +2923,8 @@ class SmartingHomePanel extends HTMLElement {
       this._setText(`roi-tbl-imp-${key}`, t.impVal.toFixed(1));
       this._setText(`roi-tbl-exp-${key}`, t.expVal.toFixed(1));
       const balEl = this.shadowRoot.getElementById(`roi-tbl-bal-${key}`);
-      if (balEl) { balEl.textContent = `${t.balVal >= 0 ? "+" : ""}${t.balVal.toFixed(2)}`; balEl.style.color = t.balVal >= 0 ? "#2ecc71" : "#e74c3c"; }
+      this._setText(`roi-tbl-bal-${key}`, `${t.balVal >= 0 ? "+" : ""}${t.balVal.toFixed(2)}`);
+      if (balEl) { balEl.style.color = t.balVal >= 0 ? "#2ecc71" : "#e74c3c"; }
     });
   }
 
@@ -3509,7 +3653,8 @@ class SmartingHomePanel extends HTMLElement {
 
   _renderOverviewWeather() {
     // The own station when it has data, else the forecast of this house
-    const temp = this._settings.ecowitt_enabled ? this._station('temp') : null;
+    const temp = this._settings.ecowitt_enabled && !this._oneThermometer() ? this._station('temp') : null;
+    const outside = this._outdoorTemp();
     const cloudLabel = this.shadowRoot.querySelector('#v-clouds')?.closest('.summary-item')?.querySelector('.si-label');
     if (cloudLabel) cloudLabel.textContent = temp !== null ? '💧 Wilgotność' : '☁️ Zachmurzenie';  // a station sees no clouds
     if (temp !== null) {
@@ -3519,7 +3664,11 @@ class SmartingHomePanel extends HTMLElement {
       return;
     }
     const forecast = this._weather()?.attributes;
-    if (forecast) {
+    if (outside !== null) {       // a single thermometer: the rest of the weather stays the forecast's
+      const clouds = forecast?.cloud_coverage ?? forecast?.humidity;
+      this._setText("v-weather", `${outside.toFixed(1)}°C`);
+      this._setText("v-clouds", clouds != null ? `${Math.round(clouds)}%` : "—%");
+    } else if (forecast) {
       const clouds = forecast.cloud_coverage ?? forecast.humidity;
       this._setText("v-weather", forecast.temperature != null ? `${Math.round(forecast.temperature)}°C` : "");
       this._setText("v-clouds", clouds != null ? `${Math.round(clouds)}%` : "—%");
@@ -3537,6 +3686,8 @@ class SmartingHomePanel extends HTMLElement {
       this._setText("v-energy-clouds", `${forecast.attributes?.cloud_coverage ?? '—'}%`);
       this._setText("v-energy-condition", forecast.state || '—');
     }
+    const outside = this._m('local_humidity') ? null : this._outdoorTemp();   // a station has its own card
+    if (outside !== null) this._setText("v-energy-temp", `${outside.toFixed(1)}°C`);
     const wind = today.wind || forecast?.attributes?.wind_speed;
     const ms = isNaN(parseFloat(wind)) ? '' : ` (${(parseFloat(wind) / 3.6).toFixed(1)} m/s)`;
     this._setText("v-energy-wind", wind ? `${wind} km/h${ms}` : '—');
@@ -5469,7 +5620,8 @@ class SmartingHomePanel extends HTMLElement {
     const soc = this._nm("battery_soc") || 0;
     const pvPower = this._nm("pv_power") || 0;
     const gridPower = -(this._nm("grid_power") || 0);  // grid_power: + export → here + import / − export
-    const surplus = pvPower - (this._nm("load_power") || 0);
+    // house use unknown → no surplus to spend (the backend decides the same way)
+    const surplus = this._hasGridMeter ? pvPower - (this._nm("load_power") || 0) : 0;
     const v1 = this._nm("voltage_l1") || 0;
     const v2 = this._nm("voltage_l2") || 0;
     const v3 = this._nm("voltage_l3") || 0;
@@ -6668,6 +6820,7 @@ class SmartingHomePanel extends HTMLElement {
         statistic_ids: [pvEntity, loadEntity, socEntity, gridEntity, battEntity],
         period: 'hour',
         types: ['mean'],
+        units: { power: 'W' },
       });
 
       const parseStats = (arr) => {
@@ -6787,6 +6940,7 @@ class SmartingHomePanel extends HTMLElement {
         statistic_ids: [loadEntity],
         period: 'hour',
         types: ['mean'],
+        units: { power: 'W' },
       });
       const arr = loadStats[loadEntity] || [];
       const hourSums = {}; const hourCounts = {};
@@ -7350,14 +7504,15 @@ class SmartingHomePanel extends HTMLElement {
     const scores = { data: 100, inv: 100, pv: 100, bat: 100, grid: 100, alarms: 100 };
 
     // Data availability
-    const coreSensors = ['pv_power', 'load_power', 'grid_power', ...(this._hasBattery ? ['battery_power', 'battery_soc'] : [])];
+    const coreSensors = ['pv_power', ...(this._hasGridMeter ? ['load_power', 'grid_power'] : []), ...(this._hasBattery ? ['battery_power', 'battery_soc'] : [])];
     let available = 0;
     coreSensors.forEach(k => { if (this._nm(k) !== null) available++; });
     scores.data = Math.round((available / coreSensors.length) * 100);
 
     // Inverter
     const invTemp = this._nm('inverter_temp');
-    if (invTemp === null) { scores.inv = 50; }
+    // no temperature is a fault only when the inverter is silent altogether
+    if (invTemp === null) { scores.inv = this._nm('pv_power') === null && this._nm('inverter_power') === null ? 50 : 100; }
     else if (invTemp > 75) { scores.inv = 10; }
     else if (invTemp > 65) { scores.inv = 60; }
     else if (invTemp > 55) { scores.inv = 80; }
@@ -7536,8 +7691,9 @@ class SmartingHomePanel extends HTMLElement {
     this._setText('at-meter-export', this._pw(exportW));
 
     const meterAlert = alertFor('METER_BALANCE');
-    const meterStatus = tileLevel(meterAlert);
-    const meterIssue = meterAlert ? '⚠️ Niespójny pomiar — sprawdź CT' : '✅ Pomiar OK';
+    const meterStatus = this._hasGridMeter ? tileLevel(meterAlert) : 'offline';
+    const meterIssue = !this._hasGridMeter ? 'ℹ️ Instalacja bez licznika sieci'
+      : meterAlert ? '⚠️ Niespójny pomiar — sprawdź CT' : '✅ Pomiar OK';
     this._setText('at-meter-status', meterStatus === 'ok' ? 'OK' : '⚠️');
     this._setTileStatus('alert-tile-meter', meterStatus, 'at-meter-issue', meterIssue);
 
@@ -8157,13 +8313,16 @@ class SmartingHomePanel extends HTMLElement {
         ${_warn('Moc sieci i baterii przypisz ręcznie i sprawdź znak: Smarting HOME oczekuje dla sieci <strong>+ eksport / − pobór</strong>.')}
         ${_warn('Znak i ustawienia harmonogramu sprawdza diagnostyka: Ustawienia → Urządzenia i usługi → Smarting HOME → ⋮ → <strong>Pobierz diagnostykę</strong> (najlepiej w dzień, gdy bateria się ładuje albo rozładowuje).')}`);
     } else if (brand === 'growatt') {
-      sec2 = _sec('📦', '0,212,255', '2. Integracja Growatt — HACS', 'Połączenie z falownikiem Growatt',
+      sec2 = _sec('📦', '0,212,255', '2. Integracja Growatt — wbudowana w Home Assistant', 'Połączenie z falownikiem Growatt przez konto ShinePhone',
         `<div style="font-size:11px;color:#94a3b8;line-height:1.6;margin-bottom:10px">
-          <strong style="color:#fff">Instalacja:</strong><br>
-          1. HACS → Integracje → "<strong style="color:#00d4ff">Growatt</strong>"<br>
-          2. Zainstaluj i restart → wpisz dane konta Growatt/ShinePhone<br>
-          3. Encje z prefixem <strong style="color:#fff">growatt_</strong>
-        </div>`);
+          <strong style="color:#fff">Instalacja (bez HACS):</strong><br>
+          1. Ustawienia → Urządzenia i usługi → Dodaj integrację → "<strong style="color:#00d4ff">Growatt</strong>"<br>
+          2. Zaloguj się kontem z aplikacji ShinePhone i wybierz instalację<br>
+          3. Gotowe — moc PV, stringi, napięcia, liczniki i baterię Smarting HOME odnajduje sam, także gdy falowników jest kilka
+        </div>
+        ${_warn('Dane idą przez chmurę Growatt i odświeżają się co kilka minut.')}
+        ${_warn('Zużycie domu, pobór i oddawanie widać tylko, gdy do falownika podłączony jest licznik sieci (<strong>Smart Meter</strong> albo przekładnik CT). Bez niego Smarting HOME pokazuje produkcję, a zużycie oznacza kreską.')}
+        ${_warn('Growatt: Smarting HOME <strong>tylko odczytuje dane</strong> i nie zmienia nastaw falownika.')}`);
     } else {
       // GoodWe (default)
       const modbusYaml = `modbus:
@@ -8292,7 +8451,7 @@ class SmartingHomePanel extends HTMLElement {
   }
 
   /* ── Update all ─────────────────────────── */
-  _updateAll() { this._updateFlow(); this._updateStats(); this._updateHomeImage(); this._updateG13Timeline(); this._updateSunWidget(); this._renderWeatherForecast(); this._updateEcowittCard(); this._calcHEMSScore(); this._updateWindTab(); this._updateHEMSArbitrage(); this._updateHistoryTab(); this._updateAutopilotVisibility(); this._updateAlertsVisibility(); this._applyFeatureLocks(); this._updateSubMeters(); this._updateSubMetersInCard(); this._updateOverviewBanner(); this._updateAlertsTab(); this._updateSystemHealth(); this._renderConfigGuide(); this._updateForecastCharts().catch(e => console.error('[SH] charts err:', e)); this._refreshAutopilotLive(); this._loadTariffs(); this._loadPstrykStatus(); }
+  _updateAll() { this._applyMeterView(); this._updateHeatPumpTile(); this._updateFlow(); this._updateStats(); this._updateHomeImage(); this._updateG13Timeline(); this._updateSunWidget(); this._renderWeatherForecast(); this._updateEcowittCard(); this._calcHEMSScore(); this._updateWindTab(); this._updateHEMSArbitrage(); this._updateHistoryTab(); this._updateAutopilotVisibility(); this._updateAlertsVisibility(); this._applyFeatureLocks(); this._updateSubMeters(); this._updateSubMetersInCard(); this._updateOverviewBanner(); this._updateAlertsTab(); this._updateSystemHealth(); this._renderConfigGuide(); this._updateForecastCharts().catch(e => console.error('[SH] charts err:', e)); this._refreshAutopilotLive(); this._loadTariffs(); this._loadPstrykStatus(); }
 
 
   /* ── Overview Autopilot banner (runs every 5s via _updateAll) ── */
@@ -8617,7 +8776,7 @@ class SmartingHomePanel extends HTMLElement {
     const pvNode = this.shadowRoot.getElementById("pv-node");
     const pvBig = this.shadowRoot.getElementById("v-pv");
     if (pvNode) {
-      const pvCoversLoad = pv >= load && pv > 10;
+      const pvCoversLoad = this._hasGridMeter && pv >= load && pv > 10;
       const pvColor = pvCoversLoad ? "rgba(46,204,113," : "rgba(247,183,49,";
       pvNode.style.borderColor = pvColor + "0.5)";
       pvNode.style.boxShadow = `0 8px 32px 0 ${pvColor}0.2)`;
@@ -8707,7 +8866,7 @@ class SmartingHomePanel extends HTMLElement {
     const homeBig = this.shadowRoot.getElementById("v-load");
     if (homeNode) {
       const selfSufficient = grid <= 10; // not importing from grid
-      const hColor = selfSufficient ? "rgba(46,204,113," : "rgba(243,156,18,";
+      const hColor = !this._hasGridMeter ? "rgba(148,163,184," : selfSufficient ? "rgba(46,204,113," : "rgba(243,156,18,";
       homeNode.style.borderColor = hColor + "0.5)";
       homeNode.style.boxShadow = `0 8px 32px 0 ${hColor}0.2)`;
       if (homeBig) homeBig.style.color = selfSufficient ? "#2ecc71" : "#f39c12";
@@ -8715,7 +8874,7 @@ class SmartingHomePanel extends HTMLElement {
 
     // Grid
     this._setText("v-grid", this._pw(Math.abs(grid)));
-    this._setText("v-grid-dir", grid > 0 ? "POBÓR Z SIECI" : grid < -10 ? "ODDAWANIE DO SIECI" : "");
+    this._setText("v-grid-dir", !this._hasGridMeter ? "BRAK LICZNIKA SIECI" : grid > 0 ? "POBÓR Z SIECI" : grid < -10 ? "ODDAWANIE DO SIECI" : "");
     // Grid — prefer SmartingHOME midnight-corrected sensors over raw GoodWe daily
     // Integration's midnight-corrected grid counters (resolved by unique_id, not by suffix —
     // suffix matching used to hit legacy YAML utility meters like sensor.grid_import_daily)
@@ -8877,13 +9036,15 @@ class SmartingHomePanel extends HTMLElement {
     this._renderOverviewWeather();
 
     // Animated flows
-    const pvSurplus = pv > load && pv > 10;
+    const metered = this._hasGridMeter;
+    const pvSurplus = metered && pv > load && pv > 10;
     const battCharging = batt < -10;
 
     this._flow("fl-pv-inv", pv > 10 && !pvSurplus, pv);
     this._flow("fl-pv-inv-bolt", pv > 10 && pvSurplus, pv);
     
-    this._flow("fl-inv-load", load > 10, load);
+    // without a meter nobody knows how much of the production the house takes — it flows there first
+    this._flow("fl-inv-load", metered ? load > 10 : pv > 10, metered ? load : pv);
     this._flow("fl-grid-inv", grid > 10, grid);
     this._flow("fl-inv-grid", grid < -10, Math.abs(grid));
     
@@ -9297,7 +9458,8 @@ class SmartingHomePanel extends HTMLElement {
     this._setText("v-export-rev", expRev !== null ? expRev.toFixed(2) : "—");
     this._setText("v-import-cost", impCost !== null ? impCost.toFixed(2) : "—");
     const netEl = this.shadowRoot.getElementById("v-net-balance");
-    if (netEl) { netEl.textContent = netBal.toFixed(2); netEl.style.color = netBal >= 0 ? "#2ecc71" : "#e74c3c"; }
+    this._setText("v-net-balance", netBal.toFixed(2));
+    if (netEl) { netEl.style.color = netBal >= 0 ? "#2ecc71" : "#e74c3c"; }
     
     const ftoday = this._shN("pv_forecast_today_total")
       ?? this._n("sensor.energy_production_today")
@@ -9627,7 +9789,7 @@ class SmartingHomePanel extends HTMLElement {
     this._setText("v-en-export-today", gridExpToday.toFixed(1));
     const netTodayEl = this.shadowRoot.getElementById("v-en-net-today");
     if (netTodayEl) {
-      netTodayEl.textContent = netToday.toFixed(1);
+      this._setText("v-en-net-today", netToday.toFixed(1));
       netTodayEl.style.color = netToday >= 0 ? "#2ecc71" : "#e74c3c";
     }
 
@@ -9641,7 +9803,7 @@ class SmartingHomePanel extends HTMLElement {
     this._setText("v-en-load-power", this._pw(enLoad));
     const surplusEl2 = this.shadowRoot.getElementById("v-en-surplus");
     if (surplusEl2) {
-      surplusEl2.textContent = `${enSurplus > 0 ? '+' : ''}${Math.round(enSurplus)} W`;
+      this._setText("v-en-surplus", `${enSurplus > 0 ? '+' : ''}${Math.round(enSurplus)} W`);
       surplusEl2.style.color = enSurplus > 0 ? "#2ecc71" : "#e74c3c";
     }
     this._setText("v-en-batt-power", this._pw(Math.abs(enBatt)));
@@ -9700,7 +9862,7 @@ class SmartingHomePanel extends HTMLElement {
     this._setText("v-en-home-from-pv", `${enHomeFromPv.toFixed(1)} kWh`);
     const enNetGridEl = this.shadowRoot.getElementById("v-en-net-grid");
     if (enNetGridEl) {
-      enNetGridEl.textContent = `${enNetGrid > 0 ? '+' : ''}${enNetGrid.toFixed(1)} kWh`;
+      this._setText("v-en-net-grid", `${enNetGrid > 0 ? '+' : ''}${enNetGrid.toFixed(1)} kWh`);
       enNetGridEl.style.color = enNetGrid >= 0 ? "#2ecc71" : "#e74c3c";
     }
 
@@ -9791,7 +9953,7 @@ class SmartingHomePanel extends HTMLElement {
     // ROW 6: Ecowitt local weather
     const ecoCard = this.shadowRoot.getElementById("en-ecowitt-card");
     const ecoTemp = this._n(this._m("local_temp"));
-    if (ecoCard && ecoTemp !== null) {
+    if (ecoCard && ecoTemp !== null && !this._oneThermometer()) {
       ecoCard.style.display = "";
       this._setText("v-en-eco-temp", `${ecoTemp.toFixed(1)}°C`);
       const ecoHum = this._n(this._m("local_humidity"));
@@ -9934,7 +10096,7 @@ class SmartingHomePanel extends HTMLElement {
     this._setText('hist-sav-val', `${d.savVal.toFixed(2)} zł`);
     const balEl = this.shadowRoot.getElementById('hist-bal-val');
     if (balEl) {
-      balEl.textContent = `${d.balVal >= 0 ? "+" : ""}${d.balVal.toFixed(2)} zł`;
+      this._setText('hist-bal-val', `${d.balVal >= 0 ? "+" : ""}${d.balVal.toFixed(2)} zł`);
       balEl.style.color = d.balVal >= 0 ? '#2ecc71' : '#e74c3c';
     }
     const balCard = this.shadowRoot.getElementById('hist-bal-card');
@@ -10310,6 +10472,10 @@ class SmartingHomePanel extends HTMLElement {
       <style>
         :host { display: block; height: 100%; color-scheme: dark; }
         :host([no-battery]) .needs-battery { display: none !important; }
+        :host([no-grid-meter]) .needs-grid-meter, :host(:not([no-grid-meter])) .only-no-grid-meter { display: none !important; }
+        :host([no-grid-meter]) :is(${[...SmartingHomePanel.NEEDS_GRID_METER].map(id => `#${id}`).join(', ')}) { color: #64748b !important; }
+        :host([no-grid-meter]) :is(#ov-balance-card, #roi-balance-card, #hist-bal-card) { border-color: rgba(255,255,255,0.1) !important; background: rgba(255,255,255,0.03) !important; }
+        .no-meter-note { font-size: 10px; line-height: 1.5; color: #94a3b8; }
         :host([no-boiler]) .needs-boiler, :host([no-ac]) .needs-ac,
         :host([no-socket2]) .needs-socket2, :host([no-loads]) .needs-loads { display: none !important; }
         * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -11886,7 +12052,10 @@ class SmartingHomePanel extends HTMLElement {
                     </div>
                   </div>
                   <!-- Day/Night breakdown -->
-                  <div id="v-load-breakdown" style="margin-top:8px; padding-top:6px; border-top:1px solid rgba(255,255,255,0.06)">
+                  <div id="ov-no-meter" class="only-no-grid-meter no-meter-note" style="margin-top:8px; padding-top:6px; border-top:1px solid rgba(255,255,255,0.06)">
+                    Falownik nie ma licznika sieci — nie wiadomo na żywo, ile prądu zużywa dom i ile idzie do sieci. Zużycie i koszty z licznika operatora są w panelu „Energia i koszty”.
+                  </div>
+                  <div id="v-load-breakdown" class="needs-grid-meter" style="margin-top:8px; padding-top:6px; border-top:1px solid rgba(255,255,255,0.06)">
                     <div style="display:flex; gap:6px; margin-bottom:4px">
                       <div style="flex:1; background:rgba(247,183,49,0.1); border-radius:8px; padding:5px 4px; text-align:center">
                         <div style="font-size:7px; color:#f7b731; text-transform:uppercase; letter-spacing:0.5px">☀️ Dzień</div>
@@ -12020,6 +12189,9 @@ class SmartingHomePanel extends HTMLElement {
               <div style="font-size:20px; font-weight:900; margin-top:2px" id="ov-balance">— zł</div>
             </div>
           </div>
+
+          <!-- ♨️ Heat pump (heat_pump_ha.py; hidden without one) -->
+          <div class="card" id="ov-heat-pump" style="display:none; margin-top:10px"></div>
 
           <!-- 🌤️ AccuWeather Forecast -->
           <div class="card" style="margin-top:10px">
@@ -13193,6 +13365,7 @@ class SmartingHomePanel extends HTMLElement {
               <span class="hl-chevron">▼</span>
             </div>
             <div class="hems-layer-body" id="hems-w4-body">
+              <div class="only-no-grid-meter no-meter-note" style="grid-column:1/-1">ℹ️ Bez licznika sieci nadwyżka PV jest nieznana, więc odbiorniki nie włączą się „z nadwyżki”. Pomiar daje licznik dokładany do falownika (np. Growatt Smart Meter) zamontowany przez elektryka przy liczniku głównym.</div>
               <!-- Which loads the cascade may switch (settings "managed_loads") -->
               <div style="grid-column:1/-1; font-size:12px; color:#cbd5e1" id="hems-loads-content">Ładowanie…</div>
               <!-- Napięcie: Bojler -->
@@ -15204,6 +15377,12 @@ class SmartingHomePanel extends HTMLElement {
               <div id="heat-content" style="font-size:12px; color:#94a3b8">Ładowanie…</div>
             </div>
 
+            <!-- ♨️ Heat pump (heat_pump_ha.py, own sidebar panel) -->
+            <div class="card" style="grid-column: 1 / -1">
+              <div class="card-title">♨️ Pompa ciepła</div>
+              <div id="hp-content" style="font-size:12px; color:#94a3b8">Ładowanie…</div>
+            </div>
+
             <!-- 🔄 Auto update -->
             <div class="card" style="grid-column: 1 / -1">
               <div class="card-title">🔄 Automatyczne aktualizacje <span data-pro-lock="auto_update"></span></div>
@@ -15225,7 +15404,7 @@ class SmartingHomePanel extends HTMLElement {
             <!-- ℹ️ Info -->
             <div class="card" style="grid-column: 1 / -1">
               <div class="card-title">ℹ️ Informacje</div>
-              <div class="dr"><span class="lb">Wersja integracji</span><span class="vl">1.122.0</span></div>
+              <div class="dr"><span class="lb">Wersja integracji</span><span class="vl">1.123.0</span></div>
               <div class="dr"><span class="lb">Ścieżka zdjęć</span><span class="vl" style="font-size:10px">/config/www/smartinghome/</span></div>
               <div class="dr"><span class="lb">Dokumentacja</span><span class="vl"><a href="https://smartinghome.pl/hems/" target="_blank" style="color:#00d4ff">smartinghome.pl/hems</a></span></div>
               <div class="dr"><span class="lb">Wsparcie</span><span class="vl"><a href="https://github.com/GregECAT/smartinghome-homeassistant/issues" target="_blank" style="color:#00d4ff">GitHub Issues</a></span></div>
@@ -16017,9 +16196,11 @@ class SmartingHomePanel extends HTMLElement {
     // Weather
     const weather = this._weather();
     if (weather) {
-      setEl('ap-ctx-temp', `${weather.attributes.temperature || '—'}°C`);
-      setEl('ap-ctx-clouds', `${weather.attributes.cloud_coverage || '—'}%`);
+      setEl('ap-ctx-temp', `${weather.attributes.temperature ?? '—'}°C`);
+      setEl('ap-ctx-clouds', `${weather.attributes.cloud_coverage ?? '—'}%`);
     }
+    const outside = this._outdoorTemp();
+    if (outside !== null) setEl('ap-ctx-temp', `${outside.toFixed(1)}°C`);
   }
 
   _updateAutopilotProviderUI() {

@@ -174,6 +174,16 @@ class SmartingHomeSitePanel extends HTMLElement {
     this._sections = {};
     this._renderNow();
   }
+  async _loadPump() {
+    if (!this._hass) return;
+    this._hpAt = Date.now();
+    try {
+      this._hp = await this._hass.callWS({ type: "smartinghome/heat_pump/brief" });
+    } catch (e) {
+      this._hp = null;      // a backend without the module
+    }
+    this._scheduleRender();
+  }
   _cfg(key, dflt) { return this._settings[key] === undefined ? dflt : this._settings[key]; }
 
   _tick() {
@@ -183,6 +193,7 @@ class SmartingHomeSitePanel extends HTMLElement {
       clock.innerHTML = `<b>${now.toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit" })}</b>
         <span>${now.toLocaleDateString("pl-PL", { weekday: "long", day: "numeric", month: "long" })}</span>`;
     }
+    if (!document.hidden && Date.now() - (this._hpAt || 0) > 60000) this._loadPump();
     // Camera snapshots refresh (only visible, online cameras)
     const every = Math.max(3, Number(this._cfg("camera_refresh_s", 10)) || 10);
     this._camTick = (this._camTick || 0) + 1;
@@ -483,6 +494,13 @@ class SmartingHomeSitePanel extends HTMLElement {
     if (power && !isNaN(parseFloat(power.state))) {
       chips.push(`<span class="chip" data-nav="/smartinghome-energia" style="cursor:pointer"><i style="background:#00d4ff"></i>Pobór <b>${esc(this._fmt(power))}</b></span>`);
     }
+    const pump = this._hp;
+    if (pump) {
+      const alarms = (pump.alarms || []).length;
+      const on = ["dhw", "heating", "running", "disinfection", "defrost", "heater"].includes(pump.state.key);
+      const temp = pump.dhw_c != null ? ` · woda ${Math.round(pump.dhw_c)} °C` : "";
+      chips.push(`<span class="chip ${alarms ? "warn" : on ? "ok" : ""}" data-nav="${esc(pump.url)}" style="cursor:pointer"><i></i>${esc(pump.name)} <b>${esc(pump.state.label)}${temp}</b></span>`);
+    }
     const health = this._health();
     if (health.updates.length) chips.push(`<span class="chip warn"><i></i>Aktualizacje <b>${health.updates.length}</b></span>`);
     if (health.lowBattery.length) chips.push(`<span class="chip warn"><i></i>Słabe baterie <b>${health.lowBattery.length}</b></span>`);
@@ -514,6 +532,16 @@ class SmartingHomeSitePanel extends HTMLElement {
     return `<div class="card"><h3>Osoby <small>obecność wg aplikacji mobilnej / lokalizacji</small></h3><div class="people">${items}</div></div>`;
   }
 
+  // The house's own thermometer outside: the one mapped in Smarting HOME, then the heat pump's; null = none
+  _outdoor() {
+    const S = this._hass.states;
+    const map = Object.keys(S).find((id) => id.startsWith("sensor.") && id.endsWith("_sensor_map"));
+    const id = map && S[map].attributes.local_temp;
+    const value = id && S[id] ? parseFloat(S[id].state) : NaN;
+    if (!isNaN(value)) return { id, value, name: this._deviceName(id) };
+    return this._hp && this._hp.outdoor_c != null ? { id: "", value: this._hp.outdoor_c, name: this._hp.name } : null;
+  }
+
   _weatherHtml() {
     const S = this._hass.states;
     const pref = this._cfg("weather_entity", "");
@@ -524,16 +552,21 @@ class SmartingHomeSitePanel extends HTMLElement {
     const shortcuts = `<div class="shortcuts">
       <span class="btn" data-nav="/smartinghome-energia">⚡ Energia i koszty</span>
       ${this._hasPvPanel() ? `<span class="btn" data-nav="/smartinghome">☀️ Smarting HOME</span>` : ""}
+      ${this._hp ? `<span class="btn" data-nav="${esc(this._hp.url)}">♨️ ${esc(this._hp.name)}</span>` : ""}
       ${this._cameras().length ? `<span class="btn" data-more="${esc(this._cameras()[0].id)}">📹 Podgląd kamery</span>` : ""}
     </div>`;
-    if (!id) return `<div class="card"><h3>Skróty</h3>${shortcuts}</div>`;
-    const st = S[id], a = st.attributes;
+    const own = this._outdoor();
+    if (!id && !own) return `<div class="card"><h3>Skróty</h3>${shortcuts}</div>`;
+    const st = S[id] || { state: "", attributes: {} }, a = st.attributes;
     const unit = a.temperature_unit || "°C";
-    return `<div class="card"><h3>Pogoda <small>${esc(a.friendly_name || id)}</small></h3>
+    const ownT = own && own.value.toLocaleString("pl-PL", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    return `<div class="card"><h3>Pogoda <small>${own ? `na zewnątrz: ${esc(own.name)}` : esc(a.friendly_name || id)}</small></h3>
       <div class="weather" data-more="${esc(id)}" style="cursor:pointer">
-        <div class="t">${a.temperature !== undefined ? esc(Math.round(a.temperature)) : "—"}<small>${esc(unit)}</small></div>
+        ${own ? `<div class="t"${own.id ? ` data-more="${esc(own.id)}"` : ""}>${ownT}<small>°C</small></div>`
+          : `<div class="t">${a.temperature !== undefined ? esc(Math.round(a.temperature)) : "—"}<small>${esc(unit)}</small></div>`}
         <div style="flex:1"><div style="font-size:14px;font-weight:600;margin-bottom:6px">${esc(WEATHER_PL[st.state] || st.state)}</div>
           <div class="kv">
+            ${own && a.temperature !== undefined ? `<span>Prognoza</span><b>${esc(Math.round(a.temperature))}${esc(unit)}</b>` : ""}
             ${a.humidity !== undefined ? `<span>Wilgotność</span><b>${esc(Math.round(a.humidity))}%</b>` : ""}
             ${a.wind_speed !== undefined ? `<span>Wiatr</span><b>${esc(Math.round(a.wind_speed))} ${esc(a.wind_speed_unit || "km/h")}</b>` : ""}
             ${a.pressure !== undefined ? `<span>Ciśnienie</span><b>${esc(Math.round(a.pressure))} ${esc(a.pressure_unit || "hPa")}</b>` : ""}

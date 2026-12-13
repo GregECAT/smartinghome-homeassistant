@@ -16,6 +16,8 @@ the meter value themselves — never store the inverted value under the canonica
 
 from __future__ import annotations
 
+from typing import Any
+
 
 def split_grid_power(meter_w: float) -> tuple[float, float]:
     """Return (import_w, export_w), both ≥ 0, from a + export / − import meter value."""
@@ -29,3 +31,15 @@ def pcc_to_meter(pcc_w: float, is_sofar: bool) -> float:
     phase sensors already follow the meter convention.
     """
     return -pcc_w if is_sofar else pcc_w
+
+
+def state_watts(state: Any) -> float | None:
+    """Power of a Home Assistant state in W (some inverters report kW); None — no reading."""
+    if state is None or state.state in ("unknown", "unavailable"):
+        return None
+    try:
+        value = float(state.state)
+    except (TypeError, ValueError):
+        return None
+    unit = (getattr(state, "attributes", None) or {}).get("unit_of_measurement")
+    return value * 1000 if unit == "kW" else value

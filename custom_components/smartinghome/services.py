@@ -57,7 +57,7 @@ from .license import LicenseManager
 from .cron_scheduler import AICronScheduler
 from .autopilot_engine import AutopilotEngine, build_autopilot_ai_prompt, DEFAULT_BATTERY_CAPACITY
 from .strategy_controller import StrategyController
-from .weather_sources import forecast_entity
+from .weather_sources import forecast_entity, outdoor_temp
 from .settings_io import (
     read_sync as _read_settings_io,
     write_async as _update_settings_file_io,
@@ -403,8 +403,12 @@ async def async_setup_services(
         ai_data = {
             "pv_power": data.get("sensor.pv_power"),
             # GoodWe raw: +export/-import → invert to AI convention: +import/-export
-            "grid_power": -1 * float(data.get("sensor.meter_active_power_total") or 0),
+            "grid_power": (
+                None if data.get("grid_metered") is False
+                else -1 * float(data.get("sensor.meter_active_power_total") or 0)
+            ),
             "has_battery": data.get("has_battery", True),
+            "heat_pump": data.get("heat_pump"),
             "battery_soc": data.get("sensor.battery_state_of_charge"),
             "battery_power": data.get("sensor.battery_power"),
             "load": data.get("sensor.load"),
@@ -453,6 +457,7 @@ async def async_setup_services(
         ai_data = {
             "pv_power": data.get("sensor.pv_power"),
             "has_battery": data.get("has_battery", True),
+            "heat_pump": data.get("heat_pump"),
             "battery_soc": data.get("sensor.battery_state_of_charge"),
             "load": data.get("sensor.load"),
             "g13_zone": data.get("g13_current_zone"),
@@ -612,9 +617,13 @@ async def async_setup_services(
         ai_data = {
             "pv_power": data.get("sensor.pv_power"),
             # GoodWe raw: +export/-import → invert to AI convention: +import/-export
-            "grid_power": -1 * float(data.get("sensor.meter_active_power_total") or 0),
+            "grid_power": (
+                None if data.get("grid_metered") is False
+                else -1 * float(data.get("sensor.meter_active_power_total") or 0)
+            ),
             "managed_loads": dict(energy_mgr.loads),
             "has_battery": data.get("has_battery", True),
+            "heat_pump": data.get("heat_pump"),
             "battery_soc": data.get("sensor.battery_state_of_charge"),
             "battery_power": data.get("sensor.battery_power"),
             "load": data.get("sensor.load"),
@@ -668,6 +677,7 @@ async def async_setup_services(
         }
 
         # Try to get weather data
+        own_temp = outdoor_temp(data)
         try:
             weather_entity = hass.states.get(forecast_entity(hass) or "")
             if weather_entity:
@@ -697,6 +707,9 @@ async def async_setup_services(
                     ]
         except Exception:
             pass
+
+        if own_temp is not None:
+            ai_data["weather_temp"] = own_temp
 
         # Add Ecowitt local weather station data (if available)
         try:

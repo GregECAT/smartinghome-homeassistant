@@ -31,7 +31,9 @@ from .const import (
     TariffType,
     RCE_PROSUMER_COEFFICIENT,
 )
+from .heat_pump import prompt_lines as heat_pump_lines
 from .pl_holidays import tariff_weekday
+from .weather_sources import outdoor_temp
 from .tariff_prompt import (
     build_tariff_prompt_context,
     render_tariff_schedule_section,
@@ -607,12 +609,40 @@ def _render_energy_history(data: dict[str, Any]) -> str:
     return header + chr(10) + chr(10).join(lines)
 
 
+def _grid_state(watts: Any) -> str:
+    """Grid power in words; + import / − export, None — no grid meter."""
+    if watts is None:
+        return f"NIE MIERZONE — {NO_METER_PROMPT}"
+    watts = float(watts)
+    if watts > 50:
+        return f"IMPORT {watts:.0f}W (pobór z sieci)"
+    if watts < -50:
+        return f"EKSPORT {-watts:.0f}W (sprzedaż do sieci)"
+    return "ZERO (brak przepływu)"
+
+
+def _house_readings(data: dict[str, Any]) -> dict[str, str]:
+    """Load / grid / surplus for a prompt: "1200 W", or that nobody measures it."""
+    return {
+        key: "not measured" if data.get(key, 0) is None else f"{data.get(key, 0)} W"
+        for key in ("load", "grid_power", "pv_surplus")
+    }
+
+
+def _heat_pump_section(data: dict[str, Any]) -> str:
+    """The heat pump in a prompt; nothing in a house without one."""
+    lines = heat_pump_lines(data.get("heat_pump"))
+    return "\n".join(lines) + "\n\n" if lines else ""
+
+
 def _render_weather_detailed(data: dict[str, Any]) -> str:
     """Render detailed weather section for AI prompt (local station + forecast)."""
     lines = []
 
     # Local station data (Ecowitt)
-    local_temp = data.get("local_temp") or data.get("weather_temp")
+    local_temp = outdoor_temp(data)
+    if local_temp is None:
+        local_temp = data.get("weather_temp")
     local_humidity = data.get("local_humidity") or data.get("weather_humidity")
     local_wind = data.get("local_wind_speed") or data.get("weather_wind_speed")
     local_rain = data.get("local_rain_rate")
@@ -622,7 +652,7 @@ def _render_weather_detailed(data: dict[str, Any]) -> str:
     local_clouds = data.get("weather_clouds") or data.get("local_cloud_cover")
     condition = data.get("weather_condition", "N/A")
 
-    lines.append(f"  TERAZ: {condition}, {local_temp or 'N/A'}°C, wilgotność {local_humidity or 'N/A'}%")
+    lines.append(f"  TERAZ: {condition}, {'N/A' if local_temp is None else local_temp}°C, wilgotność {local_humidity or 'N/A'}%")
     lines.append(f"  Wiatr: {local_wind or 'N/A'} km/h | Ciśnienie: {local_pressure or 'N/A'} hPa")
     lines.append(f"  Chmury: {local_clouds or 'N/A'}% | UV: {local_uv or 'N/A'} | Promieniowanie: {local_radiation or 'N/A'} W/m²")
     if local_rain and float(local_rain or 0) > 0:
@@ -701,6 +731,10 @@ def _render_night_charging_logic(data: dict[str, Any], bat_cap_kwh: float) -> st
 
 
 # Goes into AI prompts of installations without a battery
+NO_METER_PROMPT = (
+    "NO GRID METER: house load, PV surplus and grid power are NOT measured here — "
+    "never state, assume or estimate them"
+)
 NO_BATTERY_PROMPT = (
     "- NO BATTERY: PV only. Ignore every rule about a battery, SOC or arbitrage, and never "
     "recommend charging or discharging. What helps here: running loads on the PV surplus."
@@ -757,6 +791,9 @@ def build_autopilot_ai_prompt(
         f"- Max Discharge Rate: {bat_cap_kwh * 0.5:.1f} kW (0.5C)",
         "- Inverter: GoodWe (hybrid, 3-phase)",
     ] if battery else [NO_BATTERY_PROMPT]
+    house = _house_readings(current_data)
+    if current_data.get("grid_power", 0) is None:
+        system_lines.append(NO_METER_PROMPT)
     soc_line = f"- Battery SOC: {current_data.get('battery_soc', 0)}%\n" if battery else ""
     health_line = (
         f"- Battery SOH: {current_data.get('battery_soh', 'N/A')}% "
@@ -784,11 +821,11 @@ Provide EXACTLY 3 sections:
 {chr(10).join(system_lines)}
 - Managed Loads: {_loads_summary(current_data)}
 
-═══ CURRENT STATE ({now.strftime('%Y-%m-%d')} {day_names[weekday]} {now.strftime('%H:%M')}) ═══
+{_heat_pump_section(current_data)}═══ CURRENT STATE ({now.strftime('%Y-%m-%d')} {day_names[weekday]} {now.strftime('%H:%M')}) ═══
 - PV Power: {current_data.get('pv_power', 0)} W
-- Load: {current_data.get('load', 0)} W
-{soc_line}- Grid Power: {current_data.get('grid_power', 0)} W (positive=import, negative=export)
-- PV Surplus: {current_data.get('pv_surplus', 0)} W
+- Load: {house['load']}
+{soc_line}- Grid Power: {house['grid_power']} (positive=import, negative=export)
+- PV Surplus: {house['pv_surplus']}
 - Grid Voltage: L1={current_data.get('voltage_l1', 'N/A')}V
 
 {tariff_schedule}
@@ -1155,14 +1192,14 @@ def build_ai_controller_prompt(
     bat_cap = current_data.get('battery_capacity') or DEFAULT_BATTERY_CAPACITY
     bat_cap_kwh = float(bat_cap) / 1000
 
+    house = _house_readings(current_data)
     # Transform sensor values to explicit human-readable format
     # Battery: positive=charging, negative=discharging (GoodWe convention)
     # grid_power: already inverted upstream → positive=import, negative=export
     raw_bat = float(current_data.get('battery_power', 0))
-    raw_grid = float(current_data.get('grid_power', 0))
+    grid_state = _grid_state(current_data.get('grid_power', 0))
     # battery_power: +discharge / -charge (GoodWe, verified live)
     bat_state = f"ROZŁADOWYWANIE {abs(raw_bat):.0f}W (z baterii do domu/sieci)" if raw_bat > 50 else f"ŁADOWANIE {abs(raw_bat):.0f}W (do baterii z sieci/PV)" if raw_bat < -50 else "BEZCZYNNA (idle)"
-    grid_state = f"IMPORT {abs(raw_grid):.0f}W (pobór z sieci)" if raw_grid > 50 else f"EKSPORT {abs(raw_grid):.0f}W (sprzedaż do sieci)" if raw_grid < -50 else "ZERO (brak przepływu)"
 
     # Tools description
     tools_desc = _tools_text(current_data)
@@ -1203,13 +1240,13 @@ Odpowiedz WYŁĄCZNIE poprawnym JSON.
 ═══ MANAGED ENTITIES ═══
 {entities_text}
 
-═══ CURRENT STATE ({now.strftime('%Y-%m-%d')} {day_names[weekday]} {now.strftime('%H:%M')}) ═══
+{_heat_pump_section(current_data)}═══ CURRENT STATE ({now.strftime('%Y-%m-%d')} {day_names[weekday]} {now.strftime('%H:%M')}) ═══
   PV Power: {current_data.get('pv_power', 0)} W
-  Load (zużycie domu): {current_data.get('load', 0)} W
+  Load (zużycie domu): {house['load']}
   Battery SOC: {current_data.get('battery_soc', 0)}%
   Battery: {bat_state}
   Grid (sieć): {grid_state}
-  PV Surplus: {current_data.get('pv_surplus', 0)} W
+  PV Surplus: {house['pv_surplus']}
   Battery Capacity: {bat_cap_kwh:.1f} kWh
 {device_section}
 ═══ TARIFF & PRICING ═══
@@ -1354,12 +1391,12 @@ def build_ai_strategist_prompt(
         (action_states or {}).get('__peak_sell_soc_percent', '50')
     )
 
+    house = _house_readings(current_data)
     # Transform raw sensor values to explicit human-readable format
     raw_bat = float(current_data.get('battery_power', 0))
-    raw_grid = float(current_data.get('grid_power', 0))
+    grid_state = _grid_state(current_data.get('grid_power', 0))
     # battery_power: +discharge / -charge (GoodWe, verified live)
     bat_state = f"ROZŁADOWYWANIE {abs(raw_bat):.0f}W (z baterii do domu/sieci)" if raw_bat > 50 else f"ŁADOWANIE {abs(raw_bat):.0f}W (do baterii z sieci/PV)" if raw_bat < -50 else "BEZCZYNNA (idle)"
-    grid_state = f"IMPORT {abs(raw_grid):.0f}W (pobór z sieci)" if raw_grid > 50 else f"EKSPORT {abs(raw_grid):.0f}W (sprzedaż do sieci)" if raw_grid < -50 else "ZERO (brak przepływu)"
 
     # Hourly plan from mathematical model
     plan_lines = []
@@ -1405,10 +1442,10 @@ This plan will be executed automatically by the InverterAgent. Respond ONLY with
 
 {action_catalog}
 
-═══ CURRENT STATE ({now.strftime('%Y-%m-%d')} {day_names[weekday]} {now.strftime('%H:%M')}) ═══
-  PV: {current_data.get('pv_power', 0)} W | Load (zużycie domu): {current_data.get('load', 0)} W
+{_heat_pump_section(current_data)}═══ CURRENT STATE ({now.strftime('%Y-%m-%d')} {day_names[weekday]} {now.strftime('%H:%M')}) ═══
+  PV: {current_data.get('pv_power', 0)} W | Load (zużycie domu): {house['load']}
   Battery SOC: {current_data.get('battery_soc', 0)}% | {bat_state}
-  Siec: {grid_state} | PV Surplus: {current_data.get('pv_surplus', 0)} W
+  Siec: {grid_state} | PV Surplus: {house['pv_surplus']}
 
 {tariff_schedule}
 

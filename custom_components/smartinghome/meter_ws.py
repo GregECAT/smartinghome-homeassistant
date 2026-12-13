@@ -27,7 +27,9 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 
 from . import meter_device as md
+from . import meter_house as mh
 from . import meter_tariffs as mt
+from .const import DOMAIN, has_battery
 
 SETTINGS_KEY = "meter"
 DEFAULT_METER_SETTINGS: dict[str, Any] = {
@@ -40,6 +42,8 @@ DEFAULT_METER_SETTINGS: dict[str, Any] = {
     "power_entity": "",
     "pf_entity": "",
     "baseload_alert_w": 150,
+    # PV production counter; "" — the solar sources of Home Assistant's Energy dashboard
+    "pv_stat": "",
     # Energy price: "tariff" (zone prices below) or "pstryk" (hourly Pstryk price —
     # distribution, fees and zones still from the tariff unless the price includes them)
     "energy_price": "tariff",
@@ -65,9 +69,10 @@ def async_register(hass: HomeAssistant) -> None:
     _register_pstryk(hass)
 
 
-def meter_settings(settings: dict[str, Any]) -> dict[str, Any]:
+def meter_settings(settings: dict[str, Any], assumed: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Settings "meter" over the defaults; assumed — a better start for this site, used only until something is saved."""
     stored = settings.get(SETTINGS_KEY)
-    out = {**DEFAULT_METER_SETTINGS, **(stored if isinstance(stored, dict) else {})}
+    out = {**DEFAULT_METER_SETTINGS, **(stored if isinstance(stored, dict) else assumed or {})}
     for key in md.LIST_ROLES:
         value = out.get(key)
         out[key] = [str(v) for v in value if v] if isinstance(value, list) else []
@@ -232,11 +237,14 @@ def _hours_from_rows(rows: list[dict[str, Any]], unit: str) -> list[tuple[dateti
 def summarize(
     hours: list[tuple[datetime, float]], cfg: dict[str, Any], now: datetime,
     energy_price: dict[datetime, float] | None = None,
+    pump_hours: dict[datetime, float] | None = None,
 ) -> dict[str, Any]:
     """Everything the panel shows, from (local naive hour start, kWh) pairs.
 
     energy_price — hourly netto energy prices {local naive hour: zł/kWh} when the
     meter settings price energy from Pstryk (cfg energy_price == "pstryk").
+    pump_hours — hourly kWh of a heat pump (None — there is none): its winter nights are not a
+    constant load and must not be multiplied by a year.
     """
     tariff = mt.resolve(cfg.get("tariff", "C13"), cfg.get("prices"))
     dynamic = cfg.get("energy_price") == "pstryk"
@@ -307,8 +315,14 @@ def summarize(
 
     # Baseload: median of night hours 1–4 over the last 14 days with data
     recent = [(t, k) for t, k in hours if data_until and t >= data_until - timedelta(days=14)]
-    night = [k for t, k in recent if 1 <= t.hour < 5]
+    night_rows = [(t, k) for t, k in recent if 1 <= t.hour < 5]
+    night = [k for _, k in night_rows]
     baseload_w = round(pystats.median(night) * 1000) if night else None
+    with_pump = None
+    if pump_hours is not None and baseload_w is not None:
+        rest = mh.night_without_pump(night_rows, pump_hours)
+        with_pump = "included" if rest is None else "excluded"
+        baseload_w = baseload_w if rest is None else rest
     free_avg = [k for t, k in recent if mt.is_free_day(t.date())]
     work_hours = [k for t, k in recent if not mt.is_free_day(t.date()) and 8 <= t.hour < 16]
 
@@ -336,7 +350,7 @@ def summarize(
     )
     zone_by_hour = [mt.zone_at(tariff["id"], workday.replace(hour=h)) for h in range(24)]
 
-    baseload_year_kwh = round(baseload_w * 8.76, 0) if baseload_w is not None else None
+    baseload_year_kwh = round(baseload_w * 8.76, 0) if baseload_w is not None and with_pump != "included" else None
     off_price = sum(mt.variable_price(tariff, "off_peak" if "off_peak" in tariff["zones"] else "flat"))
     if dynamic and energy_price:
         recent_prices = [p for t, p in energy_price.items() if data_until and t >= data_until - timedelta(days=14)]
@@ -360,6 +374,7 @@ def summarize(
         "zone_by_hour": zone_by_hour,
         "baseload": {
             "w": baseload_w,
+            "heat_pump": with_pump,
             "year_kwh": baseload_year_kwh,
             "year_cost": round(baseload_year_kwh * off_price, 0) if baseload_year_kwh else None,
             "free_day_avg_w": round(sum(free_avg) / len(free_avg) * 1000) if free_avg else None,
@@ -373,6 +388,37 @@ def summarize(
     }
 
 
+def get_pump(hass: HomeAssistant) -> Any:
+    """The heat pump's manager (heat_pump_ha.py) — read here directly, that module imports this one."""
+    return hass.data.get(DOMAIN, {}).get("_heat_pump")
+
+
+def _site(hass: HomeAssistant) -> tuple[dict[str, Any], bool, bool]:
+    """(config entry data, the grid connection is measured, there is a battery) of this installation."""
+    entries = hass.config_entries.async_entries(DOMAIN)
+    entry = dict(entries[0].data) if entries else {}
+    metered = True
+    for data in hass.data.get(DOMAIN, {}).values():
+        coord = data.get("coordinator") if isinstance(data, dict) else None
+        values = getattr(coord, "data", None)
+        if isinstance(values, dict) and values.get("grid_metered") is False:
+            metered = False
+    return entry, metered, has_battery(entry)
+
+
+async def _dashboard(hass: HomeAssistant) -> tuple[list[str], list[str], bool]:
+    """(PV production, energy sent to the grid, there is a battery) from Home Assistant's Energy dashboard."""
+    try:
+        from homeassistant.components.energy.data import async_get_manager
+
+        sources = ((await async_get_manager(hass)).data or {}).get("energy_sources") or []
+    except Exception:  # noqa: BLE001 — the dashboard may not be set up
+        return [], [], False
+    solar = [x["stat_energy_from"] for x in sources if x.get("type") == "solar" and x.get("stat_energy_from")]
+    export = [x["stat_energy_to"] for x in sources if x.get("type") == "grid" and x.get("stat_energy_to")]
+    return solar, export, any(x.get("type") == "battery" for x in sources)
+
+
 @websocket_api.websocket_command({vol.Required("type"): "smartinghome/meter/summary"})
 @websocket_api.async_response
 async def ws_meter_summary(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
@@ -382,7 +428,10 @@ async def ws_meter_summary(hass: HomeAssistant, connection, msg: dict[str, Any])
 
     from .settings_io import read_async
 
-    cfg = meter_settings(await read_async(hass))
+    settings = await read_async(hass)
+    entry, metered, battery = _site(hass)
+    cfg = meter_settings(settings, mh.site_defaults(entry))
+    assumed = not isinstance(settings.get(SETTINGS_KEY), dict)
     meta = await _statistic_ids(hass)
     payload = _sources_payload(meta)
     sources = payload["energy"]
@@ -391,37 +440,49 @@ async def ws_meter_summary(hass: HomeAssistant, connection, msg: dict[str, Any])
     units = {r["statistic_id"]: _unit(r) for r in meta}
     label = cfg.get("meter_device") or "Licznik"
 
-    import_ids = cfg["import_stats"] or ([cfg["energy_stat"]] if cfg.get("energy_stat") else [])
-    stat = _stat_source(import_ids, known, label)
-    if stat is None and not import_ids:
-        # Automatic: only an unambiguous consumption meter, never a guess
-        auto = next((s for s in sources if _auto_pick(s)), None)
-        stat = {**auto, "ids": [auto["id"]]} if auto else None
-    if stat is None:
-        connection.send_result(msg["id"], {"settings": cfg, "source": None, **lists})
-        return
-    export_ids = cfg["export_stats"] or ([cfg["export_stat"]] if cfg.get("export_stat") else [])
-    export_src = _stat_source(export_ids, known, label)
-    react_id = cfg.get("reactive_energy_stat") or ""
-    react_unit = next((x["unit"] for x in payload["reactive_stats"] if x["id"] == react_id), None)
-
     now = dt_util.now()
     start = (now.replace(day=1, hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)).replace(day=1)
     start = min(start, now - timedelta(days=31))
     instance = get_instance(hass)
-    change_ids = set(stat["ids"]) | set(export_src["ids"] if export_src else [])
+
+    async def changes(ids: set[str]) -> dict[str, list[dict[str, Any]]]:
+        return await instance.async_add_executor_job(
+            statistics_during_period, hass, dt_util.as_utc(start), None, ids, "hour", None, {"change"},
+        )
+
+    import_ids = cfg["import_stats"] or ([cfg["energy_stat"]] if cfg.get("energy_stat") else [])
+    stat = _stat_source(import_ids, known, label)
+    if stat is None and not import_ids:
+        # Automatic: only an unambiguous consumption meter that moves, never a guess
+        auto_ids = [s for s in sources if _auto_pick(s)]
+        moving = await changes({s["id"] for s in auto_ids}) if auto_ids else {}
+        auto = mh.pick_source(auto_ids, {i for i, rows in moving.items() if any((r.get("change") or 0) > 0 for r in rows)}, metered)
+        stat = {**auto, "ids": [auto["id"]]} if auto else None
+    if stat is None:
+        connection.send_result(msg["id"], {"settings": cfg, "source": None, "assumed": assumed, **lists})
+        return
+    pv_ids, dashboard_export, dashboard_battery = await _dashboard(hass)
+    export_ids = cfg["export_stats"] or ([cfg["export_stat"]] if cfg.get("export_stat") else dashboard_export if assumed else [])
+    export_src = _stat_source(export_ids, known, label)
+    react_id = cfg.get("reactive_energy_stat") or ""
+    react_unit = next((x["unit"] for x in payload["reactive_stats"] if x["id"] == react_id), None)
+
+    if cfg.get("pv_stat"):
+        pv_ids = [cfg["pv_stat"]]
+    pv_src = None if battery or dashboard_battery else _stat_source(pv_ids, known, "Fotowoltaika")
+    change_ids = set(stat["ids"]) | set(pv_src["ids"] if pv_src else []) | set(export_src["ids"] if export_src else [])
     if react_unit:
         change_ids.add(react_id)
-    stats = await instance.async_add_executor_job(
-        statistics_during_period, hass, dt_util.as_utc(start), None,
-        change_ids, "hour", None, {"change"},
-    )
+    stats = await changes(change_ids)
 
     def series(ids: list[str]) -> list[tuple[datetime, float]]:
         return md.sum_hours([_hours_from_rows(stats.get(i, []), known.get(i, {}).get("unit", "kWh")) for i in ids])
 
     imp = series(stat["ids"])
     exp = series(export_src["ids"]) if export_src else []
+    pv = series(pv_src["ids"]) if pv_src else []
+    pump = get_pump(hass)
+    pump_days = pump.book.days if pump is not None and pump.enabled else None
     balanced = bool(exp) and cfg.get("balance_hourly", True) is not False
     cost_hours = md.balance_hours(imp, exp)[0] if balanced else imp
     now_naive = now.replace(tzinfo=None)
@@ -432,7 +493,8 @@ async def ws_meter_summary(hass: HomeAssistant, connection, msg: dict[str, Any])
     if cfg.get("energy_price") == "pstryk" or pstryk_buy:
         energy_price = await _pstryk_netto_prices(hass, dt_util.as_utc(start), dt_util.utcnow() + timedelta(days=2))
     dynamic = cfg.get("energy_price") == "pstryk"
-    result = summarize(cost_hours, cfg, now_naive, energy_price if dynamic else None)
+    result = summarize(cost_hours, cfg, now_naive, energy_price if dynamic else None,
+                       mh.pump_hours(pump_days) if pump_days is not None else None)
     if dynamic:
         result["energy_price"]["entity"] = pstryk_buy
     if pstryk_buy:
@@ -465,6 +527,13 @@ async def ws_meter_summary(hass: HomeAssistant, connection, msg: dict[str, Any])
         if result["pstryk_compare"] is not None:
             result["pstryk_compare"]["entity"] = pstryk_buy
     result["cost_basis"] = "balanced" if balanced else "import"
+    result["balance"] = mh.house_balance(imp, exp, pv, result["tariff"], now_naive)
+    result["heat_pump"] = None
+    if pump_days is not None and (brief := pump.brief()):
+        days = {d: float(x.get("el") or 0.0) for d, x in pump_days.items()}
+        # With a battery the house is not import + roof − export: the share stays unknown
+        known_house = {} if battery or dashboard_battery else mh.house_days(imp, exp, pv)
+        result["heat_pump"] = {**brief, "share": mh.pump_share(days, known_house)}
     if exp:
         by_day: dict[str, float] = {}
         for t, k in exp:
@@ -515,7 +584,7 @@ async def ws_meter_summary(hass: HomeAssistant, connection, msg: dict[str, Any])
         result["pstryk_meter"] = pm.status()
 
     connection.send_result(msg["id"], {
-        **result, "settings": cfg, "source": stat, "export_source": export_src, **lists,
+        **result, "settings": cfg, "source": stat, "export_source": export_src, "pv_source": pv_src, "assumed": assumed, **lists,
     })
 
 
