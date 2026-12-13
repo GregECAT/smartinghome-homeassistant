@@ -618,6 +618,9 @@ DEFAULT_MODBUS_BAUDRATE: Final = 9600
 DEFAULT_EXPORT_LIMIT: Final = 16000  # Watts
 DEFAULT_DOD_ON_GRID: Final = 95  # %
 DEFAULT_BATTERY_CAPACITY: Final = 10200  # Wh (Lynx Home U 10.2 kWh)
+# What a battery of a house or a small company can have; 10240 typed as kWh is out of it
+BATTERY_CAPACITY_MIN_KWH: Final = 1.0
+BATTERY_CAPACITY_MAX_KWH: Final = 200.0
 DEFAULT_BATTERY_MIN_SOC: Final = 5  # %
 DEFAULT_BATTERY_CHARGE_CURRENT_MAX: Final = "18.5"
 DEFAULT_BATTERY_CHARGE_CURRENT_BLOCK: Final = "0"

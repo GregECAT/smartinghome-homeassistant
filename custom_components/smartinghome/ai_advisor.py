@@ -29,6 +29,7 @@ from .ai_providers import (
     async_complete,
     mask_key,
 )
+from .battery_capacity import capacity_in
 from .heat_pump import prompt_lines as heat_pump_lines
 from .const import (
     AI_GEMINI_MODEL,
@@ -40,7 +41,6 @@ from .const import (
     AI_RATE_LIMIT_WINDOW,
     G13_PRICES,
     G13Zone,
-    DEFAULT_BATTERY_CAPACITY,
     PROVIDER_TARIFF_PRICES,
     ENERGY_PROVIDER_LABELS,
     DEFAULT_ENERGY_PROVIDER,
@@ -485,7 +485,7 @@ class AIAdvisor:
             "",
             *([
                 "## Battery",
-                f"- Capacity: {DEFAULT_BATTERY_CAPACITY / 1000} kWh",
+                f"- Capacity: {capacity_in(data)} kWh",
                 f"- Available Energy: {data.get('battery_available', 0)} kWh",
                 f"- Runtime: {data.get('battery_runtime', 0)} hours",
                 "",

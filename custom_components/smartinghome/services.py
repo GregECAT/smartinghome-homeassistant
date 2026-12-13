@@ -55,7 +55,8 @@ from .energy_manager import EnergyManager
 from .ai_advisor import AIAdvisor
 from .license import LicenseManager
 from .cron_scheduler import AICronScheduler
-from .autopilot_engine import AutopilotEngine, build_autopilot_ai_prompt, DEFAULT_BATTERY_CAPACITY
+from .autopilot_engine import AutopilotEngine, build_autopilot_ai_prompt
+from .battery_capacity import capacity_in
 from .strategy_controller import StrategyController
 from .weather_sources import forecast_entity, outdoor_temp
 from .settings_io import (
@@ -419,6 +420,7 @@ async def async_setup_services(
             "rce_sell": data.get("rce_sell_price"),
             "rce_trend": data.get("rce_price_trend"),
             "rce_level": data.get("rce_good_sell"),
+            "battery_capacity_kwh": capacity_in(data),
             "battery_available": data.get("goodwe_battery_energy_available"),
             "battery_runtime": data.get("goodwe_battery_runtime"),
             "forecast_today": data.get("pv_forecast_today_total"),
@@ -459,6 +461,7 @@ async def async_setup_services(
             "has_battery": data.get("has_battery", True),
             "heat_pump": data.get("heat_pump"),
             "battery_soc": data.get("sensor.battery_state_of_charge"),
+            "battery_capacity_kwh": capacity_in(data),
             "load": data.get("sensor.load"),
             "g13_zone": data.get("g13_current_zone"),
             "forecast_today": data.get("pv_forecast_today_total"),
@@ -599,18 +602,13 @@ async def async_setup_services(
         data = coordinator.data or {}
 
         # Instantiate AutopilotEngine with actual system values
-        battery_cap = float(
-            data.get("sensor.battery_capacity")
-            or data.get("battery_capacity_wh")
-            or DEFAULT_BATTERY_CAPACITY
-        )
         pv_peak = float(
             data.get("sensor.pv_rated_power")
             or data.get("pv_peak_w")
             or 0
         )
         autopilot_engine = AutopilotEngine(
-            battery_capacity_wh=battery_cap,
+            capacity_in(data),
             pv_peak_w=pv_peak,
         )
 
@@ -637,8 +635,7 @@ async def async_setup_services(
             "forecast_remaining": data.get("pv_forecast_remaining_today_total"),
             "forecast_tomorrow": data.get("pv_forecast_tomorrow_total"),
             "voltage_l1": data.get("sensor.grid_voltage_l1"),
-            "battery_capacity": data.get("sensor.battery_capacity",
-                                         data.get("battery_capacity_wh", 10000)),
+            "battery_capacity_kwh": capacity_in(data),
             # RCE future prices for arbitrage decisions (v2 keys)
             "rce_next_period": data.get("rce_sell_price_next_hour"),
             "rce_2h": data.get("rce_sell_price_2h"),

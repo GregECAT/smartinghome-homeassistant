@@ -32,6 +32,7 @@ from .weather_sources import outdoor_temp
 from .boiler_surplus import BoilerInput, BoilerSurplus
 from .voltage_guard import VoltageGuard, VoltageInput
 from .load_guard import GuardInput, LoadGuard
+from .battery_capacity import capacity_in
 from .arbitrage import buy_price as arb_buy_price
 from .arbitrage import (
     ACT_CHARGE_GRID,
@@ -82,7 +83,6 @@ from .const import (
     SOC_CHECK_11_THRESHOLD,
     SOC_CHECK_12_THRESHOLD,
     NIGHT_ARBITRAGE_MIN_FORECAST,
-    DEFAULT_BATTERY_CAPACITY,
     DEFAULT_BATTERY_MIN_SOC,
     DEFAULT_PEAK_SELL_SOC_PERCENT,
     PEAK_SELL_SOC_MIN,
@@ -189,7 +189,7 @@ def _build_ai_data(data: dict[str, Any], loads: dict[str, str]) -> dict[str, Any
         # AI convention: +import / -export (meter reports +export) — same as cron_scheduler
         "grid_power": None if data.get(SENSOR_GRID_POWER_TOTAL) is None else -_safe_float(data[SENSOR_GRID_POWER_TOTAL]),
         "pv_surplus": _float_or_none(data.get("hems_pv_surplus_power")),
-        "battery_capacity": DEFAULT_BATTERY_CAPACITY,
+        "battery_capacity_kwh": capacity_in(data),
         # RCE
         "rce_price": _safe_float(data.get(SENSOR_RCE_PRICE)),
         "rce_sell": _safe_float(data.get("rce_sell_price")),
@@ -1384,9 +1384,8 @@ class StrategyController:
         forecast_remaining = _safe_float(
             data.get("pv_forecast_remaining_today_total")
         )
-        bat_cap_kwh = DEFAULT_BATTERY_CAPACITY / 1000
         # Energy needed to charge from current SOC to ~95%
-        energy_needed_kwh = (95 - soc) / 100 * bat_cap_kwh * 0.9
+        energy_needed_kwh = (95 - soc) / 100 * capacity_in(data) * 0.9
 
         if energy_needed_kwh <= 0:
             return False  # Battery already near full
@@ -2318,9 +2317,9 @@ class StrategyController:
             for h, v in enumerate(self._load_profile)
         ]
 
-        params = ArbitrageParams.from_dict(settings.get("arbitrage_params"))
-        cap = _safe_float(settings.get("battery_capacity_kwh"))
-        params.capacity_kwh = cap if cap > 0 else DEFAULT_BATTERY_CAPACITY / 1000
+        # The capacity goes in together with the rest: the limits of the others depend on it
+        params = ArbitrageParams.from_dict(
+            {**(settings.get("arbitrage_params") or {}), "capacity_kwh": capacity_in(data)})
 
         # The battery's BMS may stop discharging above the inverter's DOD floor
         # (seen: discharge limit 50 A → 0 A at SOC 10 % with DOD 95 %). Learn that
@@ -2968,8 +2967,7 @@ class StrategyController:
             ai_data["rce_yesterday"] = self._rce_yesterday
             ai_data["energy_history_3d"] = self._energy_history()
 
-            bat_cap = float(data.get("battery_capacity_wh") or data.get("sensor.battery_capacity") or DEFAULT_BATTERY_CAPACITY)
-            engine = AutopilotEngine(battery_capacity_wh=bat_cap)
+            engine = AutopilotEngine(capacity_in(data))
             estimation = await self.hass.async_add_executor_job(
                 engine.estimate_strategy, self._active_strategy, ai_data
             )

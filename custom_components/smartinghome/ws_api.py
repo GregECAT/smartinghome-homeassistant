@@ -189,7 +189,8 @@ async def ws_ai_test(hass: HomeAssistant, connection, msg: dict[str, Any]) -> No
 # house: only HA administrators may change them (non-admin users can still read and
 # change view/analysis settings).
 ADMIN_SETTINGS = frozenset({
-    "arbitrage_params", "auto_update", "boiler_surplus", "dynamic_price_source", "energy_provider", "grid",
+    "arbitrage_params", "auto_update", "battery_capacity_kwh", "boiler_surplus", "dynamic_price_source",
+    "energy_provider", "grid",
     "heat_pump", "heating", "managed_loads",
     "notification_config", "open_meteo_api_key", "peak_load_control",
     "peak_sell_soc_percent", "pv_string_config", "sensor_map_overrides",
@@ -220,14 +221,19 @@ async def ws_settings_get(hass: HomeAssistant, connection, msg: dict[str, Any]) 
 async def apply_to_controllers(hass: HomeAssistant, updates: dict[str, Any]) -> None:
     """Saved settings the Autopilot should not wait up to 5 minutes for."""
     for entry_data in hass.data.get(DOMAIN, {}).values():
-        ctrl = entry_data.get("strategy_controller") if isinstance(entry_data, dict) else None
+        if not isinstance(entry_data, dict):
+            continue
+        coordinator = entry_data.get("coordinator")
+        if "battery_capacity_kwh" in updates and coordinator is not None:
+            coordinator.forget_settings()
+        ctrl = entry_data.get("strategy_controller")
         if ctrl is None:
             continue
         if "grid" in updates:
             await ctrl.refresh_grid_config(force=True)
         if "managed_loads" in updates or "boiler_surplus" in updates:
             await ctrl.refresh_loads(force=True)
-        if "arbitrage_params" in updates:
+        if "arbitrage_params" in updates or "battery_capacity_kwh" in updates:
             ctrl.invalidate_arbitrage_plan()  # re-plan on the next autopilot tick
 
 

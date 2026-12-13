@@ -277,6 +277,85 @@ class SmartingHomePanel extends HTMLElement {
     if (!this._hasBattery && this._activeTab === 'battery') this._switchTab('overview');
   }
 
+  /* ── Capacity of the battery ─────────────────── */
+  // The same order, units and range as the planner's (battery_capacity.py): what was typed in
+  // the Bateria tab, else the entity mapped in the setup, else the default
+  static BATTERY_CAPACITY = { min: 1, max: 200, default: 10.2 };  // kWh
+
+  _plausibleCapacity(value, factor = 1) {
+    const kwh = value === null || value === '' ? NaN : Number(value) * factor;
+    const { min, max } = SmartingHomePanel.BATTERY_CAPACITY;
+    return kwh >= min && kwh <= max ? kwh : null;
+  }
+
+  // kWh of the mapped entity, null = no entity or no energy in it (Ah needs the voltage)
+  _mappedCapacityKwh() {
+    const id = this._m('battery_capacity_kwh');
+    const st = id ? this._hass?.states?.[id] : null;
+    const factor = { kWh: 1, Wh: 0.001 }[st?.attributes?.unit_of_measurement];
+    const kwh = factor ? this._plausibleCapacity(st.state, factor) : null;
+    // silent for a while: its last value
+    if (kwh !== null || this._mappedCapacity?.id !== id) this._mappedCapacity = { id, kwh };
+    return this._mappedCapacity.kwh;
+  }
+
+  get _typedCapacityKwh() { return this._plausibleCapacity(this._settings?.battery_capacity_kwh ?? null); }
+
+  get _batteryCapacityKwh() {
+    return this._typedCapacityKwh ?? this._mappedCapacityKwh() ?? SmartingHomePanel.BATTERY_CAPACITY.default;
+  }
+
+  _capacityText(kwh) { return String(Math.round(kwh * 100) / 100).replace('.', ','); }
+
+  // The field in the Bateria tab: what is typed in, and what counts when it is empty
+  _updateCapacityField() {
+    const input = this.shadowRoot.getElementById('batt-cap-input');
+    if (!input) return;
+    const admin = this._hass?.user?.is_admin !== false;
+    const typed = this._typedCapacityKwh, mapped = this._mappedCapacityKwh();
+    const id = this._m('battery_capacity_kwh'), unit = id ? this._hass?.states?.[id]?.attributes?.unit_of_measurement : null;
+    const fallback = `${this._capacityText(mapped ?? SmartingHomePanel.BATTERY_CAPACITY.default)} kWh`;
+    const source = mapped !== null ? `${fallback} z encji ${id}` : `domyślne ${fallback}`;
+    if (!this._capacityTouched) input.value = typed === null ? '' : this._capacityText(typed);
+    input.placeholder = fallback.replace(' kWh', '');
+    input.disabled = !admin;
+    const save = this.shadowRoot.getElementById('batt-cap-save');
+    if (save) save.style.display = admin ? '' : 'none';
+    let hint = typed !== null ? `Wpisane ręcznie; puste pole = ${source}.`
+      : `Teraz przyjmujemy ${source}.` + (mapped !== null ? '' : ' Wpisz pojemność z tabliczki albo karty katalogowej baterii.');
+    if (typed === null && mapped === null && id) {
+      hint = (unit && unit !== 'kWh' && unit !== 'Wh'
+        ? `Encja ${id} podaje ${unit}, a potrzebne są kWh. ` : `Encja ${id} nie podaje pojemności w kWh. `) + hint;
+    }
+    this._setText('batt-cap-hint', hint + (admin ? '' : ' (zmienia administrator)'));
+  }
+
+  _sayCapacity(text, color = '') {
+    const el = this.shadowRoot.getElementById('batt-cap-msg');
+    if (el) { el.textContent = text; el.style.color = color; }
+  }
+
+  _onCapacityInput() {
+    this._capacityTouched = true;  // a refresh must not overwrite it
+    this._sayCapacity('');
+  }
+
+  async _saveBatteryCapacity() {
+    const { min, max } = SmartingHomePanel.BATTERY_CAPACITY;
+    const typed = String(this.shadowRoot.getElementById('batt-cap-input')?.value ?? '').replace(/kwh/i, '').trim().replace(',', '.');
+    const kwh = typed === '' ? null : this._plausibleCapacity(typed);
+    if (typed !== '' && kwh === null) return this._sayCapacity(`❌ Podaj pojemność od ${min} do ${max} kWh, np. 10,24`, '#e74c3c');
+    this._sayCapacity('⏳ Zapisuję…', '#94a3b8');
+    const before = this._settings.battery_capacity_kwh;
+    if (!await this._savePanelSettings({ battery_capacity_kwh: kwh })) {  // the reason is in the console
+      this._settings.battery_capacity_kwh = before;
+      return this._sayCapacity('❌ Nie zapisano — spróbuj ponownie za chwilę', '#e74c3c');
+    }
+    this._capacityTouched = false;
+    this._sayCapacity('✅ Zapisano — plan przeliczy się w ciągu minuty', '#2ecc71');
+    this._updateAll();
+  }
+
   /* ── Installation without a grid meter ───────── */
   // sensor_map attribute grid_meter (backend: coordinator.has_grid_meter); no key = has a meter
   get _hasGridMeter() {
@@ -2275,7 +2354,7 @@ class SmartingHomePanel extends HTMLElement {
    * Returns day-2 (steady-state) summary KPIs.
    */
   _simulateBatteryDay(profile, scenario, batParams = {}) {
-    const CAP = batParams.capKwh || 10.2;
+    const CAP = batParams.capKwh || SmartingHomePanel.BATTERY_CAPACITY.default;
     const MAX_RATE = batParams.maxRate || 3.0;
     const ETA = 0.96;         // one-way efficiency (round-trip ~0.92)
     const SOC_MIN = 0.05;     // 5%
@@ -2666,8 +2745,7 @@ class SmartingHomePanel extends HTMLElement {
     const yearlyPV = profileParams.yearlyPvKwh || sensorYearlyPV;
 
     // Build battery params from profile
-    const batParams = {};
-    if (profileParams.batCapKwh) batParams.capKwh = profileParams.batCapKwh;
+    const batParams = { capKwh: profileParams.batCapKwh || this._batteryCapacityKwh };
     if (profileParams.batMaxRate) batParams.maxRate = profileParams.batMaxRate;
 
     // Label — show source
@@ -2801,7 +2879,7 @@ class SmartingHomePanel extends HTMLElement {
           ${r.badge ? `<div style="position:absolute; top:8px; right:8px; font-size:8px; color:${r.color}; font-weight:700; letter-spacing:0.5px">${r.badge}</div>` : ""}
           <div style="font-size:13px; font-weight:700; color:${r.color}; margin-bottom:4px">${r.label}</div>
           <div style="font-size:9px; color:#64748b; margin-bottom:${profileKey !== 'real' ? '4' : '12'}px; line-height:1.4">${r.desc}</div>
-          ${profileKey !== 'real' ? `<div style="font-size:9px; color:#a855f7; margin-bottom:10px">⚡ ${Math.round(yearlyPV/1000)} MWh PV · 🔋 ${(batParams.capKwh || 10.2).toFixed(1)} kWh bat · ⚙️ ${(batParams.maxRate || 3).toFixed(1)} kW</div>` : ""}
+          ${profileKey !== 'real' ? `<div style="font-size:9px; color:#a855f7; margin-bottom:10px">⚡ ${Math.round(yearlyPV/1000)} MWh PV · 🔋 ${batParams.capKwh.toFixed(1)} kWh bat · ⚙️ ${(batParams.maxRate || 3).toFixed(1)} kW</div>` : ""}
           <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px; font-size:10px; margin-bottom:10px">
             <div style="color:#64748b">Śr. cena zakupu:</div><div style="color:#e74c3c; font-weight:600">${yr.avgBuy.toFixed(2)} zł/kWh</div>
             <div style="color:#64748b">Śr. cena sprzedaży:</div><div style="color:#2ecc71; font-weight:600">${yr.avgSell.toFixed(2)} zł/kWh</div>
@@ -9023,7 +9101,7 @@ class SmartingHomePanel extends HTMLElement {
     const battEtaEl = this.shadowRoot.getElementById("v-batt-eta");
     const battEtaText = this.shadowRoot.getElementById("v-batt-eta-text");
     if (battEtaEl && battEtaText) {
-      const battCap = this._settings.battery_capacity_kwh || 10.2;
+      const battCap = this._batteryCapacityKwh;
       const absPower = Math.abs(batt);
       if (absPower > 10) {
         const powerKw = absPower / 1000;
@@ -9571,7 +9649,7 @@ class SmartingHomePanel extends HTMLElement {
     this._renderEnergyWeather();
 
     // Battery energy: SOC × capacity
-    const battCapOv = this._settings.battery_capacity_kwh || 10.2;
+    const battCapOv = this._batteryCapacityKwh;
     const socOv = this._nm("battery_soc") || 0;
     const battEnergyOv = socOv > 0 ? (socOv / 100) * battCapOv : 0;
     this._setText("v-battery-energy-tab", `${battEnergyOv.toFixed(1)} kWh`);
@@ -9660,7 +9738,7 @@ class SmartingHomePanel extends HTMLElement {
     if (cntEl) cntEl.textContent = bk ? "od północy · uzgodnione z licznikami falownika" : "";
 
     // Cycles (full equivalent cycles of the configured capacity)
-    const capKwh = this._settings.battery_capacity_kwh || 10.2;
+    const capKwh = this._batteryCapacityKwh;
     this._setText("v-batt-cycles-tab", (dischargeToday / capKwh).toFixed(1));
 
     // Efficiency: (out + change of stored energy) / in — plain out/in is meaningless mid-cycle
@@ -9668,8 +9746,11 @@ class SmartingHomePanel extends HTMLElement {
     this._setText("v-batt-efficiency-tab", typeof eff === "number" ? `${eff.toFixed(0)}%` : "—");
 
     // Spec card — from settings and live BMS data (no hard-coded model)
-    this._setText("v-batt-model", this._settings.battery_model || "LiFePO4");
-    this._setText("v-batt-capacity-spec", `${capKwh.toFixed(1).replace('.', ',')} kWh`);
+    const model = this._settings.battery_model || "LiFePO4";
+    this._setText("v-batt-model", model);
+    this._setText("v-batt-capacity-spec", `${this._capacityText(capKwh)} kWh`);
+    this._setText("v-batt-capacity-tab", `${this._capacityText(capKwh)} kWh (${model})`);
+    this._updateCapacityField();
     this._setText("v-batt-voltage-spec", `${this._fm("battery_voltage")} V`);
     this._setText("v-batt-chglim-spec", bmsChg !== null
       ? `ładowanie ${bmsChg.toFixed(0)} A · rozładowanie ${bmsDis !== null ? bmsDis.toFixed(0) : '—'} A` : "—");
@@ -9689,7 +9770,7 @@ class SmartingHomePanel extends HTMLElement {
     }
 
     // ── Arbitrage KPIs — dynamic, SOC-aware ──
-    const batCapKwh = this._settings.battery_capacity_kwh || 10.2;
+    const batCapKwh = this._batteryCapacityKwh;
     const minSocPct = 5;
     const rtEfficiency = 0.92;
     const availableKwh = Math.max(0, (socForArb - minSocPct) / 100 * batCapKwh);
@@ -10016,8 +10097,8 @@ class SmartingHomePanel extends HTMLElement {
     this._setText("v-en-batt-v", `${this._fm("battery_voltage", 1)} V`);
     this._setText("v-en-batt-a", `${this._fm("battery_current", 1)} A`);
     this._setText("v-en-batt-temp", `${this._fm("battery_temp", 1)} °C`);
-    // Battery energy available: SOC% × capacity (default 10.2 kWh for GoodWe Lynx)
-    const battCapacity = this._settings.battery_capacity_kwh || 10.2;
+    // Battery energy available: SOC% × capacity
+    const battCapacity = this._batteryCapacityKwh;
     const battEnergyAvail = enSoc > 0 ? (enSoc / 100) * battCapacity : 0;
     this._setText("v-en-batt-energy", `${battEnergyAvail.toFixed(1)} kWh`);
     // Battery runtime estimate: energy available / current load
@@ -10280,7 +10361,7 @@ class SmartingHomePanel extends HTMLElement {
     // Battery
     this._setText('hist-bat-chg', this._histText(d, d.batChg, 1, ' kWh'));
     this._setText('hist-bat-dischg', this._histText(d, d.batDischg, 1, ' kWh'));
-    const capKwh = Number(this._settings.battery_capacity_kwh) || 10.2;
+    const capKwh = this._batteryCapacityKwh;
     const moved = d.batChg === null || d.batDischg === null ? 0 : d.batChg + d.batDischg;
     this._setText('hist-bat-cycles', moved > 0 ? (moved / 2 / capKwh).toFixed(2) : '—');
     this._setText('hist-bat-cap', capKwh.toFixed(1));
@@ -12985,7 +13066,7 @@ class SmartingHomePanel extends HTMLElement {
               </div>
               <div class="dr"><span class="lb">DOD on-grid</span><span class="vl" id="v-batt-dod-tab">—%</span></div>
               <div class="dr"><span class="lb">Prąd ładowania (maks. BMS)</span><span class="vl" id="v-batt-charge-rate-tab">— A</span></div>
-              <div class="dr"><span class="lb">Pojemność nominalna</span><span class="vl">10.2 kWh (LiFePO4)</span></div>
+              <div class="dr"><span class="lb">Pojemność nominalna</span><span class="vl" id="v-batt-capacity-tab">—</span></div>
             </div>
           </div>
 
@@ -13026,6 +13107,16 @@ class SmartingHomePanel extends HTMLElement {
                 <div class="dr"><span class="lb">Zakres temp. pracy</span><span class="vl">0°C – 50°C</span></div>
                 <div class="dr"><span class="lb">Ostrzeżenia</span><span class="vl" id="v-batt-warning-tab" style="color:#2ecc71">Brak</span></div>
               </div>
+            </div>
+            <div style="margin-top:12px; padding:10px; border-radius:10px; background:rgba(0,212,255,0.05); border:1px solid rgba(0,212,255,0.15)">
+              <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:12px; color:#fff">
+                <label for="batt-cap-input">🔋 Pojemność nominalna Twojej baterii</label>
+                <span style="white-space:nowrap"><input type="text" inputmode="decimal" id="batt-cap-input" autocomplete="off" oninput="this.getRootNode().host._onCapacityInput()" style="width:80px; padding:6px 8px; background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.12); border-radius:8px; color:#fff; font-size:13px; text-align:right"> kWh</span>
+                <button class="test-btn" id="batt-cap-save" onclick="this.getRootNode().host._saveBatteryCapacity()">💾 Zapisz</button>
+                <span id="batt-cap-msg" role="status" style="font-size:11px"></span>
+              </div>
+              <div style="font-size:10px; color:#94a3b8; margin-top:6px; line-height:1.5" id="batt-cap-hint"></div>
+              <div style="font-size:10px; color:#64748b; margin-top:2px; line-height:1.5">Z tą pojemnością liczymy plan arbitrażu, zapas energii, czas pracy, cykle i porady AI.</div>
             </div>
           </div>
 
@@ -16246,8 +16337,7 @@ class SmartingHomePanel extends HTMLElement {
     }
     // Get current SOC and battery capacity
     const soc = this._nm('battery_soc') || 0;
-    const batCapWh = parseFloat(this._settings?.battery_capacity_kwh || 10.2) * 1000 || 10200;
-    const batCapKwh = batCapWh / 1000;
+    const batCapKwh = this._batteryCapacityKwh;
 
     // Calculate sell target SOC (with floor of 20%)
     const sellTarget = Math.max(soc - sellPercent, 20);

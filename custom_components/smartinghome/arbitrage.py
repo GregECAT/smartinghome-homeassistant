@@ -607,11 +607,16 @@ def optimize(soc_pct: float, inputs: list[HourInput], p: ArbitrageParams) -> Arb
         max_up = p.charge_kw * p.charge_margin * h.duration * p.eff_charge
         max_dn = p.discharge_kw * h.duration
         next_new_hour = t + 1 >= n or new_hour[t + 1]
+        # Only the levels the inverter can reach in this slot — with all of them the time
+        # grows with the square of the capacity (200 kWh: a minute on a Raspberry Pi)
+        reach_dn, reach_up = int(max_dn / step) + 1, int(max_up / step) + 1
         for i, e in enumerate(levels):
+            reachable = range(max(0, i - reach_dn), min(len(levels), i + reach_up + 1))
             for m in (MODES if not new_hour[t] else (0,)):
                 best = INF
                 best_c = (i, 0)
-                for j, e2 in enumerate(levels):
+                for j in reachable:
+                    e2 = levels[j]
                     delta = e2 - e
                     if delta > max_up + 1e-9 or -delta > max_dn + 1e-9:
                         continue

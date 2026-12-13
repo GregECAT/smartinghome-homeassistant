@@ -22,6 +22,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 
 from .ai_advisor import AIAdvisor, is_ai_error
+from .battery_capacity import capacity_in
 from .const import DOMAIN
 from .weather_sources import accuweather_sensors, forecast_entity, outdoor_temp
 
@@ -134,6 +135,7 @@ class AICronScheduler:
             "rce_sell": raw.get("rce_sell_price"),
             "rce_trend": raw.get("rce_price_trend"),
             "rce_level": raw.get("rce_good_sell"),
+            "battery_capacity_kwh": capacity_in(raw),
             "battery_available": raw.get("goodwe_battery_energy_available"),
             "battery_runtime": raw.get("goodwe_battery_runtime"),
             "forecast_today": raw.get("pv_forecast_today_total"),

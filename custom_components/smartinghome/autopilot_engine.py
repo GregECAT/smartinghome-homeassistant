@@ -26,11 +26,11 @@ from .const import (
     G13_WINTER_SCHEDULE,
     G13_SUMMER_SCHEDULE,
     WINTER_MONTHS,
-    DEFAULT_BATTERY_CAPACITY,
     DEFAULT_ENERGY_PROVIDER,
     TariffType,
     RCE_PROSUMER_COEFFICIENT,
 )
+from .battery_capacity import DEFAULT_KWH, capacity_in
 from .heat_pump import prompt_lines as heat_pump_lines
 from .pl_holidays import tariff_weekday
 from .weather_sources import outdoor_temp
@@ -131,10 +131,10 @@ class AutopilotEngine:
 
     def __init__(
         self,
-        battery_capacity_wh: float = DEFAULT_BATTERY_CAPACITY,
+        capacity_kwh: float = DEFAULT_KWH,
         pv_peak_w: float = 0.0,
     ) -> None:
-        self._battery_cap = battery_capacity_wh
+        self._capacity_kwh = capacity_kwh
         self._pv_peak = pv_peak_w
 
     def estimate_strategy(
@@ -178,7 +178,7 @@ class AutopilotEngine:
             total_factor = sum(_PV_PROFILE_FACTORS)
             pv_peak = (pv_forecast * 1000) / total_factor if total_factor > 0 else 3000
 
-        bat_cap_kwh = self._battery_cap / 1000
+        bat_cap_kwh = self._capacity_kwh
         max_charge_rate = bat_cap_kwh * 0.5  # 0.5C max charge (kW)
         max_discharge_rate = bat_cap_kwh * 0.5
 
@@ -785,8 +785,7 @@ def build_autopilot_ai_prompt(
     rce_sell = float(current_data.get('rce_sell') or (rce_mwh / 1000) * RCE_PROSUMER_COEFFICIENT)
 
     # Battery capacity
-    bat_cap = current_data.get('battery_capacity') or DEFAULT_BATTERY_CAPACITY
-    bat_cap_kwh = float(bat_cap or DEFAULT_BATTERY_CAPACITY) / 1000 if battery else 0.0
+    bat_cap_kwh = capacity_in(current_data) if battery else 0.0
 
     # Render dynamic tariff sections
     tariff_schedule = render_tariff_schedule_section(tariff_ctx)
@@ -1197,8 +1196,7 @@ def build_ai_controller_prompt(
     rce_sell = float(current_data.get('rce_sell') or (rce_mwh / 1000) * RCE_PROSUMER_COEFFICIENT)
 
     # Battery
-    bat_cap = current_data.get('battery_capacity') or DEFAULT_BATTERY_CAPACITY
-    bat_cap_kwh = float(bat_cap) / 1000
+    bat_cap_kwh = capacity_in(current_data)
 
     house = _house_readings(current_data)
     # Transform sensor values to explicit human-readable format
@@ -1391,8 +1389,7 @@ def build_ai_strategist_prompt(
     rce_sell = float(current_data.get('rce_sell') or (rce_mwh / 1000) * RCE_PROSUMER_COEFFICIENT)
 
     # Battery
-    bat_cap = current_data.get('battery_capacity') or DEFAULT_BATTERY_CAPACITY
-    bat_cap_kwh = float(bat_cap) / 1000
+    bat_cap_kwh = capacity_in(current_data)
 
     # Peak sell setting from action_states
     peak_sell_percent = int(

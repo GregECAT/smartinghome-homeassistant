@@ -18,12 +18,12 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
 from . import grid_limits
+from .battery_capacity import DEFAULT_KWH
 from .const import (
     DEFAULT_BATTERY_CHARGE_CURRENT_MAX,
     DEFAULT_BATTERY_CHARGE_CURRENT_BLOCK,
     DEFAULT_EXPORT_LIMIT,
     DEFAULT_DOD_ON_GRID,
-    DEFAULT_BATTERY_CAPACITY,
     G13Zone,
     G13_PRICES,
     HEMSMode,
@@ -684,6 +684,7 @@ class EnergyManager:
         soc: float,
         hour: int,
         forecast_tomorrow: float,
+        capacity_kwh: float = DEFAULT_KWH,
     ) -> dict[str, Any]:
         """Check conditions for night arbitrage.
 
@@ -704,8 +705,7 @@ class EnergyManager:
         ):
             actions["eligible"] = True
             # Calculate potential
-            capacity = DEFAULT_BATTERY_CAPACITY / 1000
-            profit = capacity * (
+            profit = capacity_kwh * (
                 G13_PRICES[G13Zone.AFTERNOON_PEAK]
                 - G13_PRICES[G13Zone.OFF_PEAK]
             )

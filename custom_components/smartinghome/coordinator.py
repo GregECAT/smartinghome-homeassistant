@@ -104,7 +104,6 @@ from .const import (
     RCE_PRICE_THRESHOLDS,
     RCEPriceLevel,
     RCETrend,
-    DEFAULT_BATTERY_CAPACITY,
     DEFAULT_BATTERY_MIN_SOC,
     CONF_INVERTER_BRAND,
     INVERTER_BRAND_DEYE,
@@ -128,6 +127,7 @@ from .const import (
     SENSOR_ENTSOE_PERCENTILE,
 )
 from .arbitrage import buy_price as arb_buy_price
+from .battery_capacity import CAPACITY_KEY, battery_capacity_kwh, state_capacity_kwh
 from .alert_engine import Alert, AlertEngine
 from .energy_ledger import EnergyLedger, Sample
 from .load_forecast import LoadForecaster
@@ -338,6 +338,8 @@ def _safe_float(value: Any, default: float = 0.0) -> float:
 class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Coordinator for Smarting HOME data updates."""
 
+    _capacity_reading: tuple[str, Any] = ("", None)  # entity of the battery capacity, its last usable state
+
     def __init__(
         self,
         hass: HomeAssistant,
@@ -540,6 +542,11 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             await self._async_update_grid_totals_baseline()
 
+            try:
+                await self._async_refresh_settings()
+            except Exception as settings_err:  # noqa: BLE001 — never break the cycle
+                _LOGGER.warning("Reading the panel settings failed: %s", settings_err)
+
             # Read all source sensors
             raw = self._read_source_sensors()
             self._normalize_rce(raw)
@@ -674,13 +681,29 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except Exception as err:
             raise UpdateFailed(f"Error updating Smarting HOME data: {err}") from err
 
-    # ── Energy ledger ────────────────────────────────────────────
+    # ── Panel settings ───────────────────────────────────────────
+
+    async def _async_refresh_settings(self) -> None:
+        """The panel's settings for this cycle (cached ≤ 5 min)."""
+        import time as _time
+
+        if _time.time() - self._forecast_settings_ts > 300:
+            self._forecast_settings = await settings_read_async(self.hass)
+            self._forecast_settings_ts = _time.time()
+
+    def forget_settings(self) -> None:
+        """Something was saved in the panel: the next cycle reads the settings again."""
+        self._forecast_settings_ts = 0.0
 
     def _battery_capacity_kwh(self) -> float:
-        ctrl = self._strategy_controller
-        params = getattr(ctrl, "_arb_params", None) if ctrl else None
-        cap = getattr(params, "capacity_kwh", 0) if params else 0
-        return float(cap) if cap and cap > 0 else DEFAULT_BATTERY_CAPACITY / 1000
+        """Capacity of this battery; a mapped entity silent for a while keeps its last value."""
+        entity_id = self._sensor_map.get(CAPACITY_KEY) or ""
+        state = self.hass.states.get(entity_id) if entity_id else None
+        if state_capacity_kwh(state) is not None or self._capacity_reading[0] != entity_id:
+            self._capacity_reading = (entity_id, state)
+        return battery_capacity_kwh(self._forecast_settings, self._capacity_reading[1])
+
+    # ── Energy ledger ────────────────────────────────────────────
 
     def _tariff_price(self, when: datetime) -> tuple[float, bool]:
         """(buy zł/kWh, is expensive zone) of the configured tariff at a moment."""
@@ -962,13 +985,6 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         settings "pv_forecast_source": "auto" (default — Open-Meteo when the PV
         strings are configured) / "open_meteo" / "forecast_solar".
         """
-        import time as _time
-
-        from .settings_io import read_async
-
-        if _time.time() - self._forecast_settings_ts > 300:
-            self._forecast_settings = await read_async(self.hass)
-            self._forecast_settings_ts = _time.time()
         settings = self._forecast_settings
         source = str(settings.get("pv_forecast_source") or "auto")
         now = dt_util.now()
@@ -1396,8 +1412,10 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "battery_charge_limit_a", "battery_discharge_limit_a", "battery_health_score",
             )))
             return
+        capacity_kwh = self._battery_capacity_kwh()
+        data[CAPACITY_KEY] = capacity_kwh  # for the planner, the AI and the services: capacity_in()
         data["goodwe_battery_energy_available"] = round(
-            (soc - DEFAULT_BATTERY_MIN_SOC) / 100 * DEFAULT_BATTERY_CAPACITY / 1000, 2
+            (soc - DEFAULT_BATTERY_MIN_SOC) / 100 * capacity_kwh, 2
         )
         data["goodwe_battery_runtime"] = (
             round(data["goodwe_battery_energy_available"] / (load / 1000), 1)
@@ -2048,7 +2066,7 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Arbitrage potential — dynamic, SOC-aware
         peak_price = G13_PRICES[G13Zone.AFTERNOON_PEAK]
         off_peak_price = G13_PRICES[G13Zone.OFF_PEAK]
-        capacity_kwh = DEFAULT_BATTERY_CAPACITY / 1000 if self._has_battery else 0.0
+        capacity_kwh = self._battery_capacity_kwh() if self._has_battery else 0.0
         soc_val = _safe_float(raw.get(SENSOR_BATTERY_SOC))
         min_soc_pct = DEFAULT_BATTERY_MIN_SOC
         rt_efficiency = 0.92  # round-trip efficiency
