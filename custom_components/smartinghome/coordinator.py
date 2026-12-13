@@ -991,6 +991,8 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         pv = self.pv_forecaster
         if source != "forecast_solar":
+            # The first cycle after a restart: the forecast is corrected with the measured days
+            await self.ledger.async_load()
             await pv.async_refresh(
                 settings.get("pv_string_config"), self.ledger,
                 api_key=str(settings.get("open_meteo_api_key") or ""),
