@@ -1121,6 +1121,91 @@ class SmartingHomePanel extends HTMLElement {
       <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:8px">${cells}</div>${alarms}`;
   }
 
+  /* ── House without a live grid meter: what the operator's meter has sent (meter_ws.py), a day late ── */
+  _now() { return Date.now(); }
+
+  async _updateOperatorMeter() {
+    if (this._activeTab && this._activeTab !== 'overview') return;
+    if (this._hasGridMeter || !this._hass?.connection) return;
+    const now = this._now();
+    if (this._opAt && now - this._opAt < 600000) return;
+    this._opAt = now;
+    try {
+      this._op = await this._hass.connection.sendMessagePromise({ type: 'smartinghome/meter/summary' });
+    } catch (e) {
+      this._opAt = now - 540000;      // not started yet — again in a minute, the last known numbers stay
+    }
+    const view = this._operatorMeterView(this._op);
+    const put = (id, html) => {
+      const el = this.shadowRoot.getElementById(id);
+      if (el) { el.innerHTML = html; if (id !== 'ov-no-meter') el.style.display = html ? '' : 'none'; }
+    };
+    put('ov-operator-day', view.day);
+    put('ov-no-meter', view.house);
+    put('ov-operator-grid', view.grid);
+    put('ov-operator-bill', view.bill);
+  }
+
+  // Same numbers and the same VAT rule as the panel "Energia i koszty"
+  _operatorMeterView(d) {
+    const note = 'Falownik nie ma licznika sieci, więc nie wiadomo na żywo, ile prądu zużywa dom i ile idzie do sieci.';
+    const day = (d?.daily || []).filter(x => (x.hours === undefined || x.hours >= 23) && x.kwh != null).pop();
+    const m = d?.current_month || {};
+    if (!d?.source || (!day && m.kwh == null)) {
+      return { house: `<div class="no-meter-note">${note} Zużycie i koszty z licznika operatora są w panelu „Energia i koszty”.</div>`, day: '', grid: '', bill: '' };
+    }
+    const n = (v, digits = 0) => Number(v).toLocaleString('pl-PL', { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: 'always' });
+    const home = d.tariff?.kind !== 'business';
+    const costs = d.tariff && !d.tariff.needs_input;
+    const zl = (v, digits = 2) => `${n(v * (home ? 1.23 : 1), digits)} zł${home ? '' : ' netto'}`;
+    const date = iso => `${iso.slice(8, 10)}.${iso.slice(5, 7)}`;
+    const pump = d.heat_pump;
+    const sun = d.balance?.current_month;
+    const sent = d.exchange?.current_month?.export_kwh;
+    const last = day ? `<div class="node-big" style="color:#f8fafc">${n(day.kwh, 1)} kWh</div>
+      <div class="op-sub">pobrane z sieci ${date(day.date)}${costs ? ` · ${zl(day.variable)}` : ''}</div>` : '';
+    const house = `
+      ${pump?.power_w != null ? `<div class="op-row"><span>♨️ ${this._esc(pump.name)} teraz</span><b>${n(pump.power_w / 1000, 1)} kW</b></div>` : ''}
+      ${sun ? `<div class="op-row"><span>🏠 Zużycie domu w tym miesiącu</span><b>${n(sun.house_kwh)} kWh</b></div>
+      ${sun.autarky_pct != null ? `<div class="op-row"><span>☀️ W tym ze słońca</span><b>${n(sun.autarky_pct)}%</b></div>` : ''}` : ''}
+      <div class="no-meter-note" style="margin-top:8px">${note} Dane z licznika operatora przychodzą z opóźnieniem około doby.</div>`;
+    const grid = `
+      <div class="node-big" style="color:#f8fafc">${n(m.kwh || 0)} kWh</div>
+      <div class="op-sub">pobrane w tym miesiącu</div>
+      ${sent != null ? `<div class="op-row"><span>↑ Oddane do sieci</span><b style="color:#2ecc71">${n(sent)} kWh</b></div>` : ''}
+      ${d.data_until ? `<div class="no-meter-note">dane do ${date(d.data_until)}, godz. ${d.data_until.slice(11, 16)}</div>` : ''}`;
+    const tile = (label, value, sub, color) => `
+      <div style="background:rgba(255,255,255,0.04); border-radius:10px; padding:10px; text-align:center">
+        <div style="font-size:9px; color:${color}; text-transform:uppercase; letter-spacing:0.5px">${label}</div>
+        <div style="font-size:18px; font-weight:800; color:#f8fafc; margin-top:2px">${value}</div>
+        <div style="font-size:10px; color:#94a3b8; margin-top:2px">${sub}</div>
+      </div>`;
+    const bill = !costs || m.total == null ? '' : `
+      ${day ? tile(`💸 Koszt ${date(day.date)}`, zl(day.variable), 'energia i dystrybucja', '#f7b731') : ''}
+      ${tile('🧾 Ten miesiąc', zl(m.total), `z opłatami stałymi · ${m.days_with_data} z ${m.days} dni`, '#00d4ff')}
+      ${tile('📈 Prognoza rachunku', m.forecast_total == null ? '—' : zl(m.forecast_total, 0), m.forecast_total == null ? 'po 3 dniach danych' : 'za cały miesiąc', '#00d4ff')}
+      ${sun ? tile('☀️ Zaoszczędzone', zl(sun.saved), 'prąd ze słońca zużyty w domu', '#2ecc71') : ''}`;
+    return { day: last, house, grid, bill };
+  }
+
+  // A house without a grid meter: tiles nothing reports for are left out, the card too when all are empty
+  _hideEmptyHealthTiles() {
+    const el = id => this.shadowRoot.getElementById(id);
+    const tiles = { 'sh-inv-tile': 'sh-inv-temp', 'sh-grid-tile': 'sh-pf-val', 'sh-diag-tile': 'sh-diag-icon' };
+    const empty = Object.entries(tiles).map(([tile, value]) => {
+      const hide = !this._hasGridMeter && el(value)?.textContent === '—';
+      if (el(tile)) el(tile).style.display = hide ? 'none' : '';
+      return hide;
+    });
+    const card = el('sh-card');
+    if (card) card.style.display = empty.every(Boolean) && !this._hasBattery ? 'none' : '';
+  }
+
+  _openCosts() {
+    history.pushState(null, '', '/smartinghome-energia');
+    window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } }));
+  }
+
   async _loadHeatPump() {
     if (!this.shadowRoot.getElementById('hp-content') || !this._hass?.connection) return;
     try {
@@ -8451,7 +8536,7 @@ class SmartingHomePanel extends HTMLElement {
   }
 
   /* ── Update all ─────────────────────────── */
-  _updateAll() { this._applyMeterView(); this._updateHeatPumpTile(); this._updateFlow(); this._updateStats(); this._updateHomeImage(); this._updateG13Timeline(); this._updateSunWidget(); this._renderWeatherForecast(); this._updateEcowittCard(); this._calcHEMSScore(); this._updateWindTab(); this._updateHEMSArbitrage(); this._updateHistoryTab(); this._updateAutopilotVisibility(); this._updateAlertsVisibility(); this._applyFeatureLocks(); this._updateSubMeters(); this._updateSubMetersInCard(); this._updateOverviewBanner(); this._updateAlertsTab(); this._updateSystemHealth(); this._renderConfigGuide(); this._updateForecastCharts().catch(e => console.error('[SH] charts err:', e)); this._refreshAutopilotLive(); this._loadTariffs(); this._loadPstrykStatus(); }
+  _updateAll() { this._applyMeterView(); this._updateHeatPumpTile(); this._updateOperatorMeter(); this._updateFlow(); this._updateStats(); this._updateHomeImage(); this._updateG13Timeline(); this._updateSunWidget(); this._renderWeatherForecast(); this._updateEcowittCard(); this._calcHEMSScore(); this._updateWindTab(); this._updateHEMSArbitrage(); this._updateHistoryTab(); this._updateAutopilotVisibility(); this._updateAlertsVisibility(); this._applyFeatureLocks(); this._updateSubMeters(); this._updateSubMetersInCard(); this._updateOverviewBanner(); this._updateAlertsTab(); this._updateSystemHealth(); this._hideEmptyHealthTiles(); this._renderConfigGuide(); this._updateForecastCharts().catch(e => console.error('[SH] charts err:', e)); this._refreshAutopilotLive(); this._loadTariffs(); this._loadPstrykStatus(); }
 
 
   /* ── Overview Autopilot banner (runs every 5s via _updateAll) ── */
@@ -9023,7 +9108,7 @@ class SmartingHomePanel extends HTMLElement {
 
     // Inverter
     this._setText("v-inv-p", this._pw(Math.abs(this._inverterAcW() || 0)));
-    this._setText("v-inv-t", `${this._fm("inverter_temp")}°C`);
+    this._setText("v-inv-t", !this._hasGridMeter && this._nm("inverter_temp") === null ? "" : `${this._fm("inverter_temp")}°C`);
 
     // Autarky / Self-consumption — from the backend energy ledger
     {
@@ -10476,6 +10561,9 @@ class SmartingHomePanel extends HTMLElement {
         :host([no-grid-meter]) :is(${[...SmartingHomePanel.NEEDS_GRID_METER].map(id => `#${id}`).join(', ')}) { color: #64748b !important; }
         :host([no-grid-meter]) :is(#ov-balance-card, #roi-balance-card, #hist-bal-card) { border-color: rgba(255,255,255,0.1) !important; background: rgba(255,255,255,0.03) !important; }
         .no-meter-note { font-size: 10px; line-height: 1.5; color: #94a3b8; }
+        #ov-operator-bill { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+        .op-sub { font-size: 11px; color: #94a3b8; margin-top: 2px; }
+        .op-row { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: #cbd5e1; margin-top: 6px; }
         :host([no-boiler]) .needs-boiler, :host([no-ac]) .needs-ac,
         :host([no-socket2]) .needs-socket2, :host([no-loads]) .needs-loads { display: none !important; }
         * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -12037,12 +12125,13 @@ class SmartingHomePanel extends HTMLElement {
                   <div style="display:flex; align-items:flex-start; gap:10px">
                     <div style="flex:1; min-width:0">
                       <div class="node-title">🏠 Zużycie</div>
-                      <div class="node-big" id="v-load">— W</div>
+                      <div id="ov-operator-day" class="only-no-grid-meter" style="display:none"></div>
+                      <div class="node-big needs-grid-meter" id="v-load">— W</div>
                       <div style="font-size:11px; color:#2ecc71; margin-top:3px; font-weight:600" id="v-load-today"></div>
                     </div>
                     <div style="flex-shrink:0; text-align:right">
                       <img id="v-home-img" src="/local/community/smartinghome/img/home.svg" alt="Dom" style="width:90px; max-height:70px; object-fit:contain; opacity:0.85; border-radius:8px" />
-                      <div class="node-detail" style="margin-top:4px; text-align:right; font-size:10px">
+                      <div class="node-detail needs-grid-meter" id="ov-phases" style="margin-top:4px; text-align:right; font-size:10px">
                         <span id="v-load-l1">L1: — W</span>
                         <span style="color:rgba(255,255,255,0.15)"> · </span>
                         <span id="v-load-l2">L2: — W</span>
@@ -12052,8 +12141,8 @@ class SmartingHomePanel extends HTMLElement {
                     </div>
                   </div>
                   <!-- Day/Night breakdown -->
-                  <div id="ov-no-meter" class="only-no-grid-meter no-meter-note" style="margin-top:8px; padding-top:6px; border-top:1px solid rgba(255,255,255,0.06)">
-                    Falownik nie ma licznika sieci — nie wiadomo na żywo, ile prądu zużywa dom i ile idzie do sieci. Zużycie i koszty z licznika operatora są w panelu „Energia i koszty”.
+                  <div id="ov-no-meter" class="only-no-grid-meter" style="margin-top:8px; padding-top:2px; border-top:1px solid rgba(255,255,255,0.06)">
+                    <div class="no-meter-note" style="margin-top:6px">Falownik nie ma licznika sieci — nie wiadomo na żywo, ile prądu zużywa dom i ile idzie do sieci. Zużycie i koszty z licznika operatora są w panelu „Energia i koszty”.</div>
                   </div>
                   <div id="v-load-breakdown" class="needs-grid-meter" style="margin-top:8px; padding-top:6px; border-top:1px solid rgba(255,255,255,0.06)">
                     <div style="display:flex; gap:6px; margin-bottom:4px">
@@ -12122,7 +12211,7 @@ class SmartingHomePanel extends HTMLElement {
                     <div style="font-size:14px; font-weight:700; color:#fff" id="v-inv-p">— W</div>
                     <div style="font-size:10px; color:#94a3b8" id="v-inv-t">—°C</div>
                   </div>
-                  <div style="display:flex; gap:14px; margin-top:12px">
+                  <div class="needs-grid-meter" id="ov-autarky" style="display:flex; gap:14px; margin-top:12px">
                     <div class="summary-item"><div class="si-label">Autarkia</div><div class="si-val" id="v-autarky">—%</div></div>
                     <div class="summary-item"><div class="si-label">Autokonsumpcja</div><div class="si-val" id="v-selfcons">—%</div></div>
                   </div>
@@ -12135,12 +12224,15 @@ class SmartingHomePanel extends HTMLElement {
                   <div style="display:flex; align-items:flex-end; gap:10px">
                     <div style="flex:1">
                       <div class="node-title">🔌 Sieć</div>
+                      <div id="ov-operator-grid" class="only-no-grid-meter" style="display:none"></div>
+                      <div id="ov-grid-live" class="needs-grid-meter">
                       <div class="node-big" id="v-grid">— W</div>
                       <div class="node-dir" id="v-grid-dir" style="color:#e74c3c"></div>
                       <div class="node-detail" style="margin-top:6px">
                         <div><span id="v-grid-v1">— V</span> · <span id="v-grid-v2">— V</span> · <span id="v-grid-v3">— V</span></div>
                         <div id="v-grid-freq">— Hz</div>
                         <div style="margin-top:4px"><span style="color:#e74c3c">↓</span> <span id="v-grid-import">— kWh</span>&nbsp;<span style="color:#2ecc71">↑</span> <span id="v-grid-export">— kWh</span></div>
+                      </div>
                       </div>
                     </div>
                     <div style="flex-shrink:0; max-width:55px">
@@ -12162,16 +12254,17 @@ class SmartingHomePanel extends HTMLElement {
               <div class="si-label">☁️ Zachmurzenie</div>
               <div class="si-val" id="v-clouds">—%</div>
             </div>
-            <div class="summary-item">
+            <div class="summary-item needs-grid-meter" id="ov-surplus">
               <div class="si-label">⚡ Nadwyżka PV</div>
               <div class="si-val" id="v-surplus">— W</div>
             </div>
-            <div class="summary-item">
+            <div class="summary-item needs-grid-meter" id="ov-net-grid">
               <div class="si-label">📊 Saldo sieci</div>
               <div class="si-val" id="v-net-grid">— kWh</div>
             </div>
           </div>
-          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:8px; margin-top:10px">
+          <div id="ov-operator-bill" class="only-no-grid-meter" title="Otwórz panel Energia i koszty" onclick="this.getRootNode().host._openCosts()" style="display:none; margin-top:10px; cursor:pointer"></div>
+          <div id="ov-money" class="needs-grid-meter" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:8px; margin-top:10px">
             <div style="background:rgba(231,76,60,0.08); border-radius:10px; padding:10px; text-align:center">
               <div style="font-size:9px; color:#e74c3c; text-transform:uppercase; letter-spacing:0.5px">💸 Koszt importu</div>
               <div style="font-size:18px; font-weight:800; color:#e74c3c; margin-top:2px" id="ov-cost">— zł</div>
@@ -12210,7 +12303,7 @@ class SmartingHomePanel extends HTMLElement {
           </div>
 
           <!-- 📊 HEMS Score -->
-          <div class="card" style="margin-top:10px">
+          <div class="card needs-grid-meter" id="ov-hems-score" style="margin-top:10px">
             <div class="card-title">📊 Sprawność HEMS</div>
             <div id="hems-score-display" style="padding:4px 0">
               <div style="text-align:center; color:#64748b; font-size:11px">Obliczanie...</div>
@@ -12218,7 +12311,7 @@ class SmartingHomePanel extends HTMLElement {
           </div>
 
           <!-- 🩺 System Health -->
-          <div class="card" style="margin-top:10px">
+          <div class="card" id="sh-card" style="margin-top:10px">
             <div class="card-title">🩺 Zdrowie systemu</div>
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; padding:4px 0" id="sh-health-grid">
               <!-- Battery SOH -->
@@ -12231,7 +12324,7 @@ class SmartingHomePanel extends HTMLElement {
                 <div style="font-size:10px; margin-top:4px; font-weight:600" id="sh-soh-label">—</div>
               </div>
               <!-- Inverter Thermal -->
-              <div style="background:rgba(255,255,255,0.03); border-radius:10px; padding:12px; border:1px solid rgba(255,255,255,0.06)">
+              <div id="sh-inv-tile" style="background:rgba(255,255,255,0.03); border-radius:10px; padding:12px; border:1px solid rgba(255,255,255,0.06)">
                 <div style="font-size:9px; color:#64748b; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:6px">🌡️ Falownik</div>
                 <div style="display:flex; align-items:baseline; gap:4px">
                   <div style="font-size:22px; font-weight:800" id="sh-inv-temp">—</div>
@@ -12240,7 +12333,7 @@ class SmartingHomePanel extends HTMLElement {
                 <div style="font-size:10px; margin-top:4px; font-weight:600" id="sh-inv-thermal">—</div>
               </div>
               <!-- Grid Quality -->
-              <div style="background:rgba(255,255,255,0.03); border-radius:10px; padding:12px; border:1px solid rgba(255,255,255,0.06)">
+              <div id="sh-grid-tile" style="background:rgba(255,255,255,0.03); border-radius:10px; padding:12px; border:1px solid rgba(255,255,255,0.06)">
                 <div style="font-size:9px; color:#64748b; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:6px">⚡ Jakość sieci</div>
                 <div style="display:flex; align-items:baseline; gap:4px">
                   <div style="font-size:22px; font-weight:800" id="sh-pf-val">—</div>
@@ -12249,7 +12342,7 @@ class SmartingHomePanel extends HTMLElement {
                 <div style="font-size:10px; margin-top:4px; font-weight:600" id="sh-pf-label">—</div>
               </div>
               <!-- Diagnostics -->
-              <div style="background:rgba(255,255,255,0.03); border-radius:10px; padding:12px; border:1px solid rgba(255,255,255,0.06)">
+              <div id="sh-diag-tile" style="background:rgba(255,255,255,0.03); border-radius:10px; padding:12px; border:1px solid rgba(255,255,255,0.06)">
                 <div style="font-size:9px; color:#64748b; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:6px">🔧 Diagnostyka</div>
                 <div style="font-size:22px; font-weight:800" id="sh-diag-icon">—</div>
                 <div style="font-size:10px; margin-top:4px; font-weight:600" id="sh-diag-label">—</div>
@@ -12270,7 +12363,7 @@ class SmartingHomePanel extends HTMLElement {
           </div>
 
           <!-- HEMS Recommendation -->
-          <div class="card" style="margin-top:10px">
+          <div class="card needs-grid-meter" id="ov-hems-rec" style="margin-top:10px">
             <div class="card-title">💡 Rekomendacja HEMS</div>
             <div class="recommendation" id="v-hems-rec">Ładowanie danych...</div>
           </div>
@@ -15404,7 +15497,7 @@ class SmartingHomePanel extends HTMLElement {
             <!-- ℹ️ Info -->
             <div class="card" style="grid-column: 1 / -1">
               <div class="card-title">ℹ️ Informacje</div>
-              <div class="dr"><span class="lb">Wersja integracji</span><span class="vl">1.123.0</span></div>
+              <div class="dr"><span class="lb">Wersja integracji</span><span class="vl">1.123.1</span></div>
               <div class="dr"><span class="lb">Ścieżka zdjęć</span><span class="vl" style="font-size:10px">/config/www/smartinghome/</span></div>
               <div class="dr"><span class="lb">Dokumentacja</span><span class="vl"><a href="https://smartinghome.pl/hems/" target="_blank" style="color:#00d4ff">smartinghome.pl/hems</a></span></div>
               <div class="dr"><span class="lb">Wsparcie</span><span class="vl"><a href="https://github.com/GregECAT/smartinghome-homeassistant/issues" target="_blank" style="color:#00d4ff">GitHub Issues</a></span></div>
