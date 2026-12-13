@@ -286,6 +286,8 @@ def ws_energy_ledger(hass: HomeAssistant, connection, msg: dict[str, Any]) -> No
     """Energy & money summary for [start, end] (YYYY-MM-DD, local days)."""
     from datetime import date, timedelta
 
+    from homeassistant.util import dt as dt_util
+
     from .energy_ledger import EnergyLedger
 
     coordinator = _coordinator(hass)
@@ -298,7 +300,7 @@ def ws_energy_ledger(hass: HomeAssistant, connection, msg: dict[str, Any]) -> No
         connection.send_error(msg["id"], "invalid_format", "Daty w formacie YYYY-MM-DD")
         return
     ledger = coordinator.ledger
-    result: dict[str, Any] = {"summary": EnergyLedger.summarise(ledger.period(start, end))}
+    result: dict[str, Any] = {"summary": ledger.summary(start, end, dt_util.now().date())}
     if msg["days"]:
         days: dict[str, Any] = {}
         day = start

@@ -481,6 +481,13 @@ class EnergyLedger:
         total["days"] = days
         return total
 
+    def summary(self, start: date, end: date, today: date) -> dict[str, Any]:
+        """KPIs of a period + its PV in % of the morning forecasts (finished days that have one)."""
+        rows = [(fc, pv) for day, fc, pv in self.forecast_rows(today) if start <= day <= end and fc > 0]
+        out = self.summarise(self.period(start, end))
+        out["pv_vs_forecast_pct"] = round(_pct(sum(pv for _, pv in rows), sum(fc for fc, _ in rows)), 1) if rows else None
+        return out
+
     @staticmethod
     def summarise(v: dict[str, float]) -> dict[str, Any]:
         """Derived KPIs (kWh, zł, %) for a day or a period."""

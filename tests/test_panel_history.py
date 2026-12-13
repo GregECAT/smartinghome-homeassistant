@@ -6,6 +6,10 @@ were read from five more fixed entities, with import and export swapped and pric
 author's tariff. The calendar now shows the ledger; the days before it come from the counters of
 the sensor map, and what nobody recorded or measures is said to be so instead of a zero.
 
+The rest of a past day was made of the present moment: the exported file had today's numbers, the
+strings shared the energy by their power now (nothing in the evening) and every period was
+compared with the forecast for today.
+
 The days are made by the real energy_ledger.py and drawn by the real panel.js in node
 (skipped when node is not installed).
 """
@@ -37,11 +41,16 @@ ctx.Blob = class { constructor(parts) { files.push(parts.join('')); } };
 ctx.URL = { createObjectURL: () => '', revokeObjectURL() {} };
 ctx.document.createElement = () => ({ click() {} });
 const el = id => (els[id] ||= { style: {}, classList: { add() {}, remove() {}, toggle() {} }, textContent: null, innerHTML: '' });
-const p = make({ has_battery: input.battery }, { pv_power: 1000, pv1_power: 600, pv2_power: 400 });
+const p = make({ has_battery: input.battery, ...input.settings }, { pv_power: 1000, pv1_power: 600, pv2_power: 400 });
 p._setText = Panel.prototype._setText;
 p.shadowRoot = { getElementById: el, querySelectorAll: () => [], querySelector: () => null };
 p._hass = {
-  states: { 'sensor.x_sensor_map': { attributes: { a: 1, b: 1, c: 1, ...input.map } } },
+  states: {
+    'sensor.x_sensor_map': { attributes: { a: 1, b: 1, c: 1, ...input.map, entity_ids: {
+      energy_net_balance_today: 'sensor.today', pv_forecast_today_total: 'sensor.fc', pv_forecast_accuracy_today: 'sensor.fc_acc' } } },
+    ...(input.days?.['2026-12-13'] ? { 'sensor.today': { state: '0', attributes: { details: input.days['2026-12-13'] } } } : {}),
+    'sensor.fc': { state: '20' }, 'sensor.fc_acc': { state: String(input.accuracy) },
+  },
   callWS: async q => {
     asked.push(q);
     if (q.type === 'smartinghome/energy/ledger') {
@@ -73,16 +82,16 @@ def _ledger(days):
     return ledger
 
 
-def _run(script, ledger=None, sensor_map=METER, stats=None, battery=False):
+def _run(script, ledger=None, sensor_map=METER, stats=None, battery=False, settings=None, accuracy=0.0):
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
     one_day = [(d, d) for d in (TODAY - timedelta(days=b) for b in range(370))]
     year, month, week = date(2026, 1, 1), TODAY.replace(day=1), TODAY - timedelta(days=TODAY.weekday())
-    data = {"map": sensor_map, "stats": stats, "battery": battery}
+    data = {"map": sensor_map, "stats": stats, "battery": battery, "settings": settings, "accuracy": accuracy}
     if ledger is not None:
         data["days"] = {d: ledger.summarise(ledger.day(date.fromisoformat(d))) for d in ledger._days}
-        data["summaries"] = {f"{a} {b}": ledger.summarise(ledger.period(a, b))
+        data["summaries"] = {f"{a} {b}": ledger.summary(a, b, TODAY)
                              for a, b in [*one_day, (year, TODAY), (month, TODAY), (week, TODAY)]}
     run = subprocess.run(
         [node, "-e", _HARNESS + _PAGE + f"(async () => {{ {script} }})().then(r => console.log(JSON.stringify(r)))", str(PANEL)],
@@ -325,3 +334,178 @@ def test_a_period_longer_than_the_ledger_says_so(period, note):
 def test_before_the_first_answer_nothing_is_zero():
     t = _run("await p._updateHistoryTab(); return texts();", ledger=_ledger({}), stats={})
     assert t["hist-pv-val"] == "—" and t["hist-import-val"] == "—"
+
+
+# ── the file of a past day ──
+
+
+def _export(script, **house):
+    """The files as {row: value} of the CSV and the JSON."""
+    csv, text = _run(script + " return files;", **house)
+    return dict(line.split(";")[:2] for line in csv.lstrip("\ufeff").splitlines()), json.loads(text)
+
+
+EXPORT = "await p._exportHistoryData('csv'); await p._exportHistoryData('json');"
+
+
+def test_the_file_of_a_past_day_has_the_numbers_of_that_day():
+    csv, data = _export(f"await open('day', '2026-12-12'); {EXPORT}",
+                        ledger=_ledger({0: (9.0, 20.0, 0.0), 1: (2.0, 26.0, 1.0)}), battery=True)
+    assert (csv["Data"], csv["Produkcja PV"], csv["Import z sieci"], csv["Koszt importu"]) == (
+        "2026-12-12", "2.00", "26.00", "26.00")
+    assert data["meta"]["date"] == "2026-12-12"
+    assert (data["energy"]["pv_kwh"], data["energy"]["import_kwh"]) == (2.0, 26.0)
+
+
+def test_the_file_of_today_has_the_numbers_of_today():
+    csv, _ = _export(f"await open('day'); {EXPORT}", ledger=_ledger({0: (9.0, 20.0, 0.0), 1: (2.0, 26.0, 1.0)}))
+    assert (csv["Data"], csv["Produkcja PV"], csv["PV1 moc"]) == ("2026-12-13", "9.00", "600")
+
+
+def test_the_file_of_a_day_before_the_ledger_comes_from_the_counters():
+    csv, _ = _export(f"await open('day', '2026-12-01'); {EXPORT}",
+                     ledger=_ledger({0: (9.0, 20.0, 0.0)}), stats=COUNTERS, battery=True)
+    assert (csv["Data"], csv["Produkcja PV"], csv["Import z sieci"]) == ("2026-12-01", "10.00", "30.60")
+    assert csv["Koszt importu"] == "brak danych"
+
+
+def test_the_file_of_a_day_nobody_recorded_is_not_filled_with_today():
+    csv, data = _export(f"await open('day', '2026-12-01'); {EXPORT}", ledger=_ledger({0: (9.0, 20.0, 0.0)}), stats={})
+    assert {csv[k] for k in ("Produkcja PV", "Import z sieci", "PV1 produkcja", "PV1 udzial")} == {"brak danych"}
+    assert set(data["energy"].values()) == {None}
+
+
+def test_the_power_of_the_strings_now_is_not_written_under_a_past_day():
+    csv, data = _export(f"await open('day', '2026-12-12'); {EXPORT}", ledger=_strings({1: (10.0, 3.0, 7.0)}))
+    assert "PV1 moc" not in csv and csv["PV1 produkcja"] == "3.00" and csv["PV2 udzial"] == "70.0"
+    assert data["strings"][0] == {"label": "PV1", "power_w": None, "production_kwh": 3.0, "share_pct": 30.0}
+
+
+def test_the_file_keeps_the_day_that_was_open_when_the_button_was_pressed():
+    csv, _ = _export("""await open('day', '2026-12-12');
+        const csv = p._exportHistoryData('csv'), json = p._exportHistoryData('json'); p._histNavigate(-1); await csv; await json;""",
+                     ledger=_ledger({1: (2.0, 26.0, 1.0), 2: (5.0, 10.0, 0.0)}))
+    assert (csv["Data"], csv["Produkcja PV"]) == ("2026-12-12", "2.00")
+
+
+# ── the strings ──
+
+
+def _strings(days):
+    """{days back: (pv, string 1, string 2, ...)} of a house with a grid meter."""
+    ledger = _ledger({back: (pv, 20.0, 0.0) for back, (pv, *_) in days.items()})
+    for back, (_, *strings) in days.items():
+        for i, kwh in enumerate(strings, start=1):
+            ledger._record(TODAY - timedelta(days=back)).add(f"mppt{i}", kwh)
+    return ledger
+
+
+def _table(period="day", day=None, **house):
+    """Rows of the table as (string, power, energy, share)."""
+    html = _run(f"""p._nm = k => ({{ pv_power: 0, pv1_power: 0, pv2_power: 0 }})[k] ?? null;  // it is dark now
+        const when = [{json.dumps(period)}, {json.dumps(day)}];
+        await open(...when); await new Promise(r => setTimeout(r)); await open(when[0]);
+        return els['hist-string-tbody'].innerHTML;""", **house)
+    rows = [re.sub(r"<[^>]+>", " ", row).split("  ") for row in html.split("</tr>")[:-1]]
+    return [tuple(cell.strip() for cell in row if cell.strip()) for row in rows]
+
+
+def test_the_strings_of_a_past_day_are_those_the_ledger_measured():
+    """In the evening yesterday's strings used to have 0 kWh."""
+    assert _table("day", "2026-12-12", ledger=_strings({0: (4.0, 2.0, 2.0), 1: (10.0, 3.0, 7.0)})) == [
+        ("PV1", "—", "3.0 kWh", "30.0%"), ("PV2", "—", "7.0 kWh", "70.0%"), ("Σ SUMA", "—", "10.0 kWh", "100%")]
+
+
+@pytest.mark.parametrize("period", ["month", "year"])
+def test_the_strings_of_a_period_are_the_sum_of_its_days(period):
+    rows = _table(period, ledger=_strings({0: (4.0, 1.0, 3.0), 1: (10.0, 3.0, 7.0), 2: (6.0, 1.0, 5.0)}))
+    assert [r[0] + " " + r[2] + " " + r[3] for r in rows] == ["PV1 5.0 kWh 25.0%", "PV2 15.0 kWh 75.0%", "Σ SUMA 20.0 kWh 100%"]
+
+
+def test_a_third_string_of_the_past_day_is_shown():
+    rows = _table("day", "2026-12-12", ledger=_strings({1: (10.0, 2.0, 3.0, 5.0)}))
+    assert [r[0] for r in rows] == ["PV1", "PV2", "PV3", "Σ SUMA"] and rows[2][2:] == ("5.0 kWh", "50.0%")
+
+
+def test_strings_nobody_measured_are_not_guessed_from_the_power_now():
+    for day, stats in (("2026-12-12", None), ("2026-12-01", COUNTERS)):  # in the ledger, before it
+        rows = _run(f"await open('day', '{day}'); return els['hist-string-tbody'].innerHTML;",
+                    ledger=_ledger({1: (10.0, 20.0, 0.0)}), stats=stats)
+        assert "10.0 kWh" in rows.split("SUMA")[1] and "kWh" not in rows.split("SUMA")[0]
+
+
+def test_production_without_a_string_is_named():
+    """The first day: the strings were read only from the afternoon."""
+    rows = _table("day", "2026-12-12", ledger=_strings({1: (40.0, 6.0, 18.0)}))
+    assert rows[2] == ("Bez podziału", "—", "16.0 kWh", "40.0%")
+    assert (rows[0][3], rows[1][3]) == ("15.0%", "45.0%")
+
+
+def test_a_small_difference_between_the_strings_and_the_production_is_not_a_row():
+    """The ledger leaves up to 1 kWh of a day unassigned."""
+    rows = _table("day", "2026-12-12", ledger=_strings({1: (5.0, 1.0, 3.0)}))
+    assert [(r[0], r[3]) for r in rows] == [("PV1", "25.0%"), ("PV2", "75.0%"), ("Σ SUMA", "100%")]
+
+
+# ── production against the forecast ──
+
+
+def _forecasts(days):
+    """{days back: (pv, morning forecast or None)}."""
+    ledger = _ledger({back: (pv, 20.0, 0.0) for back, (pv, _) in days.items()})
+    for back, (_, forecast) in days.items():
+        if forecast is not None:
+            ledger.set_value(TODAY - timedelta(days=back), "pv_forecast_morning", forecast)
+    return ledger
+
+
+def _ratio(period="day", day=None, **house):
+    return _run(f"""await open({json.dumps(period)}, {json.dumps(day)}); await new Promise(r => setTimeout(r)); await open({json.dumps(period)});
+        return [els['hist-perf-val'].textContent, els['hist-perf-bar'].style.width];""", **house)
+
+
+def test_a_past_day_is_compared_with_the_forecast_for_that_day():
+    """Today's forecast is 20 kWh, that day's was 8."""
+    house = {"ledger": _forecasts({0: (1.0, 20.0), 1: (6.0, 8.0)}), "accuracy": 90.0}
+    assert _ratio("day", "2026-12-12", **house) == ["75%", "75%"]
+
+
+@pytest.mark.parametrize("period", ["month", "year"])
+def test_a_period_is_compared_with_the_forecasts_for_its_finished_days(period):
+    """6 + 4 kWh of 8 + 12 kWh; the 12th has no forecast and today is not over."""
+    ledger = _forecasts({0: (1.0, 20.0), 1: (50.0, None), 2: (6.0, 8.0), 3: (4.0, 12.0)})
+    assert _ratio(period, ledger=ledger, accuracy=90.0) == ["50%", "50%"]
+
+
+def test_today_is_compared_with_the_hours_that_passed():
+    """1 kWh by 9:00 is not 5 % of a day of 20 kWh."""
+    assert _ratio(ledger=_forecasts({0: (1.0, 20.0)}), accuracy=90.0) == ["90%", "90%"]
+
+
+@pytest.mark.parametrize("period, day", [("day", "2026-12-12"), ("month", None), ("year", None)])
+def test_without_the_forecast_of_that_time_there_is_no_ratio(period, day):
+    assert _ratio(period, day, ledger=_forecasts({0: (1.0, 20.0), 1: (6.0, None)}), accuracy=90.0) == ["—", "0%"]
+
+
+def test_more_sun_than_promised_is_the_whole_forecast():
+    assert _ratio("day", "2026-12-12", ledger=_forecasts({1: (20.0, 12.5)})) == ["100%", "100%"]
+
+
+# ── battery cycles ──
+
+
+@pytest.mark.parametrize("settings, cycles, capacity", [(None, "0.47", "10.2"), ({"battery_capacity_kwh": 20}, "0.24", "20.0")])
+def test_the_cycles_are_those_of_the_battery_of_this_house(settings, cycles, capacity):
+    t = _day(ledger=_ledger({0: (2.0, 20.0, 0.0)}), stats=COUNTERS, battery=True, settings=settings)
+    assert (t["hist-bat-cycles"], t["hist-bat-cap"]) == (cycles, capacity)
+
+
+def test_one_counter_of_the_battery_does_not_make_half_a_cycle():
+    only_charge = {k: v for k, v in COUNTERS.items() if k != "sensor.bat_out"}
+    assert _day(ledger=_ledger({0: (2.0, 20.0, 0.0)}), stats=only_charge, battery=True)["hist-bat-cycles"] == "—"
+
+
+def test_the_note_about_the_cycles_names_the_capacity_that_was_used():
+    source = PANEL.read_text(encoding="utf-8")
+    assert 'id="hist-bat-cap"' in source and "pojemność baterii (10.2 kWh)" not in source
+    assert "dostępne tylko w widoku dziennym" not in source, "the ledger has the battery of every period"

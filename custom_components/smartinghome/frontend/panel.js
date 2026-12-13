@@ -10145,30 +10145,38 @@ class SmartingHomePanel extends HTMLElement {
     return metered && typeof k.coverage_h === 'number' && k.coverage_h < 22 ? k.coverage_h : null;
   }
 
-  _getHistSensorData() {
-    const p = this._histPeriod;
+  // What the tab shows and the file holds: a past day is fetched (the ledger or, before it began, the counters)
+  async _histData(p, date) {
+    const past = p === 'day' && this._ymd(date) !== this._ymd(new Date());
+    const d = past ? await this._fetchHistDayData(date) : this._histFields(this._ledgerSummary(p));
+    return { ...d, strings: this._histStrings(d, !past) };
+  }
 
-    // Energy & money from the backend ledger
-    const L = this._histFields(this._ledgerSummary(p));
-    const { pvVal } = L;
-
-    // String data
-    const totalPv = this._nm('pv_power') || 1;
+  /* Energy of each string as the ledger measured it, null when it did not: the power of this
+     moment says nothing about the energy of a day. live = the power now belongs to the period. */
+  _histStrings(d, live) {
+    const measured = d.kpi.pv_mppt_kwh || [];
+    const sum = measured.reduce((a, v) => a + v, 0);
+    // The ledger leaves up to 1 kWh of a day without a string; more than that gets a row of its own
+    const rest = measured.length ? (d.pvVal || 0) - sum : 0;
+    const all = rest > Math.max(1, d.pvVal * 0.05) ? d.pvVal : sum;
+    const row = (label, power, kwh) => ({ label, power, kwh, pct: kwh !== null && all > 0 ? kwh / all * 100 : null });
     const strings = [];
     for (let i = 1; i <= 4; i++) {
-      const pw = this._nm(`pv${i}_power`);
-      if (pw !== null || i <= 2) {
-        const power = pw || 0;
-        const ratio = totalPv > 0 ? power / totalPv : 0;
-        const measured = p === "day" ? this._mpptKwh(i) : null;
-        const kwh = measured ?? (pvVal === null ? null : pvVal * ratio);
-        const label = (this._settings.pv_labels || {})[`pv${i}`] || `PV${i}`;
-        const pct = measured !== null && pvVal > 0 ? (kwh / pvVal) * 100 : ratio * 100;
-        strings.push({ idx: i, label, power, ratio, kwh, pct });
-      }
+      const power = this._nm(`pv${i}_power`), kwh = measured[i - 1] ?? null;
+      if (power === null && kwh === null && i > 2) continue;
+      strings.push(row((this._settings.pv_labels || {})[`pv${i}`] || `PV${i}`, live ? power || 0 : null, kwh));
     }
+    if (all > sum) strings.push(row('Bez podziału', null, rest));
+    return strings;
+  }
 
-    return { ...L, strings };
+  // PV in % of its forecast, null = no forecast was kept. Today is compared with the hours that passed.
+  _histForecastPct(d, p, isToday) {
+    const { start, end } = this._ledgerRange(p);
+    if (!isToday || start !== end) return d.kpi.pv_vs_forecast_pct ?? null;
+    const soFar = this._shN('pv_forecast_accuracy_today');
+    return soFar > 0 ? soFar : null;
   }
 
   async _updateHistoryTab() {
@@ -10176,13 +10184,7 @@ class SmartingHomePanel extends HTMLElement {
     const p = this._histPeriod;
     const isToday = this._isHistToday();
 
-    // A past day is fetched: from the ledger or, before it began, from the counters
-    let d;
-    if (p === 'day' && !isToday) {
-      d = await this._fetchHistDayData(this._histDate);
-    } else {
-      d = this._getHistSensorData();
-    }
+    const d = await this._histData(p, this._histDate);
 
     // Date label
     const now = this._histDate;
@@ -10260,12 +10262,11 @@ class SmartingHomePanel extends HTMLElement {
     const yieldVal = installedKWp > 0 && d.pvVal !== null ? d.pvVal / installedKWp : null;
     this._setText('hist-yield-val', installedKWp > 0 ? this._histText(d, yieldVal, 2, ' kWh/kWp', false) : '— (skonfiguruj stringi)');
 
-    // Performance ratio
-    const forecastToday = this._shN('pv_forecast_today_total') ?? this._n('sensor.energy_production_today') ?? 0;
-    const perfRatio = forecastToday > 0 && d.pvVal > 0 ? Math.min(100, (d.pvVal / forecastToday) * 100) : 0;
-    this._setText('hist-perf-val', forecastToday > 0 && d.pvVal !== null ? `${perfRatio.toFixed(0)}%` : '—');
+    // Performance ratio: production against the forecast for the same time
+    const perfRatio = this._histForecastPct(d, p, isToday);
+    this._setText('hist-perf-val', this._histText(d, perfRatio, 0, '%', false));
     const prBar = this.shadowRoot.getElementById('hist-perf-bar');
-    if (prBar) prBar.style.width = `${Math.min(perfRatio, 100)}%`;
+    if (prBar) prBar.style.width = `${perfRatio ?? 0}%`;
 
     // String table
     this._renderHistStrings(d);
@@ -10279,8 +10280,10 @@ class SmartingHomePanel extends HTMLElement {
     // Battery
     this._setText('hist-bat-chg', this._histText(d, d.batChg, 1, ' kWh'));
     this._setText('hist-bat-dischg', this._histText(d, d.batDischg, 1, ' kWh'));
-    const cycles = (d.batChg > 0 || d.batDischg > 0) ? ((d.batChg + d.batDischg) / 2 / 10.2).toFixed(2) : '—';
-    this._setText('hist-bat-cycles', typeof cycles === 'string' ? cycles : `~${cycles}`);
+    const capKwh = Number(this._settings.battery_capacity_kwh) || 10.2;
+    const moved = d.batChg === null || d.batDischg === null ? 0 : d.batChg + d.batDischg;
+    this._setText('hist-bat-cycles', moved > 0 ? (moved / 2 / capKwh).toFixed(2) : '—');
+    this._setText('hist-bat-cap', capKwh.toFixed(1));
 
     // Comparison
     this._renderHistComparison(d);
@@ -10294,16 +10297,7 @@ class SmartingHomePanel extends HTMLElement {
       const res = await this._hass.callWS({ type: "smartinghome/energy/ledger", start: day, end: day });
       if (res?.summary?.days) d = this._histFields(res.summary);
     } catch (e) { /* the integration is starting */ }
-    if (!d) d = await this._histCounterFields(date);
-    if (d.pvVal === null) return { ...d, strings: [] };
-    const totalPv = this._nm('pv_power') || 1;
-    const strings = [1, 2].map(i => {
-      const pw = this._nm(`pv${i}_power`) || 0;
-      const ratio = pw / totalPv;
-      const label = (this._settings.pv_labels || {})[`pv${i}`] || `PV${i}`;
-      return { idx: i, label, power: pw, ratio, kwh: d.pvVal * ratio, pct: ratio * 100 };
-    });
-    return { ...d, strings };
+    return d || this._histCounterFields(date);
   }
 
   // A day before the ledger: what the counters counted. Nobody kept the prices, so there is no money.
@@ -10372,23 +10366,24 @@ class SmartingHomePanel extends HTMLElement {
     d.strings.forEach(s => {
       html += `<tr style="border-bottom:1px solid rgba(255,255,255,0.04)">
         <td style="padding:8px 10px; font-size:12px; font-weight:600; color:#f7b731">${s.label}</td>
-        <td style="padding:8px 10px; font-size:12px; color:#fff; text-align:right">${this._pw(s.power)}</td>
+        <td style="padding:8px 10px; font-size:12px; color:#fff; text-align:right">${s.power === null ? '—' : this._pw(s.power)}</td>
         <td style="padding:8px 10px; font-size:12px; color:#00d4ff; text-align:right">${this._histText(d, s.kwh, 1, ' kWh', false)}</td>
         <td style="padding:8px 10px; font-size:12px; text-align:right">
           <div style="display:flex; align-items:center; gap:6px; justify-content:flex-end">
             <div style="width:60px; height:6px; background:rgba(255,255,255,0.08); border-radius:3px; overflow:hidden">
-              <div style="height:100%; width:${s.pct}%; background:linear-gradient(90deg, #f7b731, #00d4ff); border-radius:3px"></div>
+              <div style="height:100%; width:${s.pct ?? 0}%; background:linear-gradient(90deg, #f7b731, #00d4ff); border-radius:3px"></div>
             </div>
-            <span style="color:#94a3b8; min-width:36px">${s.pct.toFixed(1)}%</span>
+            <span style="color:#94a3b8; min-width:36px">${this._histText(d, s.pct, 1, '%', false)}</span>
           </div>
         </td>
       </tr>`;
     });
     // Total row
-    const totalPower = d.strings.reduce((a, s) => a + s.power, 0);
+    const live = d.strings.some(s => s.power !== null);
+    const totalPower = d.strings.reduce((a, s) => a + (s.power || 0), 0);
     html += `<tr style="border-top:2px solid rgba(0,212,255,0.2); background:rgba(0,212,255,0.04)">
       <td style="padding:8px 10px; font-size:12px; font-weight:800; color:#00d4ff">Σ SUMA</td>
-      <td style="padding:8px 10px; font-size:12px; font-weight:800; color:#fff; text-align:right">${this._pw(totalPower)}</td>
+      <td style="padding:8px 10px; font-size:12px; font-weight:800; color:#fff; text-align:right">${live ? this._pw(totalPower) : '—'}</td>
       <td style="padding:8px 10px; font-size:12px; font-weight:800; color:#00d4ff; text-align:right">${this._histText(d, d.pvVal, 1, ' kWh', false)}</td>
       <td style="padding:8px 10px; font-size:12px; font-weight:800; color:#94a3b8; text-align:right">100%</td>
     </tr>`;
@@ -10507,12 +10502,12 @@ class SmartingHomePanel extends HTMLElement {
     }).join('');
   }
 
-  _exportHistoryData(format) {
-    const d = this._getHistSensorData();
+  async _exportHistoryData(format) {
     const p = this._histPeriod;
+    const now = new Date(this._histDate);  // the day may be changed before the answer comes
+    const d = await this._histData(p, now);
     const periodLabels = { day: 'dzien', week: 'tydzien', month: 'miesiac', year: 'rok' };
-    const now = this._histDate;
-    const dateStr = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
+    const dateStr = this._ymd(now);
     const filename = `smartinghome_historia_${periodLabels[p]}_${dateStr}`;
 
     if (format === 'csv') {
@@ -10535,9 +10530,9 @@ class SmartingHomePanel extends HTMLElement {
         `Rozladowanie baterii;${num(d.batDischg, 2)};kWh`,
       ];
       d.strings.forEach(s => {
-        rows.push(`${s.label} moc;${s.power.toFixed(0)};W`);
+        if (s.power !== null) rows.push(`${s.label} moc;${s.power.toFixed(0)};W`);
         rows.push(`${s.label} produkcja;${num(s.kwh, 2, false)};kWh`);
-        rows.push(`${s.label} udzial;${s.pct.toFixed(1)};%`);
+        rows.push(`${s.label} udzial;${num(s.pct, 1, false)};%`);
       });
       const csv = [header, ...rows].join('\n');
       const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
@@ -14440,8 +14435,7 @@ class SmartingHomePanel extends HTMLElement {
               </div>
               <div style="margin-top:12px; padding:8px; border-radius:8px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.04)">
                 <div style="font-size:9px; color:#64748b; line-height:1.5">
-                  💡 Cykle obliczane jako (ładowanie + rozładowanie) / 2 / pojemność baterii (10.2 kWh).
-                  Dane baterii dostępne tylko w widoku dziennym.
+                  💡 Cykle obliczane jako (ładowanie + rozładowanie) / 2 / pojemność baterii (<span id="hist-bat-cap">10.2</span> kWh).
                 </div>
               </div>
             </div>

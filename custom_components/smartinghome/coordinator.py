@@ -792,6 +792,16 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 ", ".join(f"{k} {v:.2f} kWh" for k, v in added.items() if v > 0.01),
             )
 
+    def _note_morning_forecast(self, now: datetime, data: dict[str, Any]) -> None:
+        """Once a day (from 8:00): the PV forecast the day is compared with later — in every
+        house, also without a battery or its plan."""
+        today = now.date()
+        if not 8 <= now.hour < 16 or not self.ledger.has_day(today) or "pv_forecast_morning" in self.ledger.day(today):
+            return
+        forecast = _safe_float(data.get("pv_forecast_today_total"))
+        if forecast > 0:
+            self.ledger.set_value(today, "pv_forecast_morning", forecast)
+
     def _note_plan_full_time(self, now: datetime, data: dict[str, Any]) -> None:
         """Once a day (first plan from 8:00): when the plan expects the battery full
         from the sun, and the PV forecast it had — compared later with the real time."""
@@ -1036,6 +1046,7 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     if (eid := self._sensor_map.get(f"pv{i}_power"))
                 ),
             ), cap)
+        self._note_morning_forecast(now, data)
         self._note_plan_full_time(now, data)
         if not self.license_manager.has_feature(FEATURE_PV_CALIBRATION):
             # FREE: the planner uses the uncalibrated per-plane forecast
