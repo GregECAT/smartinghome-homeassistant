@@ -1,14 +1,22 @@
 blueprint:
   name: "HEMS — PV Surplus Load Cascade"
   description: >-
-    Automatically activate loads based on PV surplus power.
+    Automatically switch loads on and off based on PV surplus power.
     
     Cascade:
     - Surplus > 2 kW + SOC > 80%: Boiler ON
     - Surplus > 3 kW + SOC > 85%: Boiler + AC ON
     - Surplus > 4 kW + SOC > 90%: Boiler + AC + Socket 2 ON
-    - Surplus < 500 W: All loads OFF
+    - Surplus < 500 W for 10 minutes (adjustable): All loads OFF
     - SOC < 50%: Emergency — all OFF
+    
+    The surplus sensor already counts the loads switched on here, so the surplus
+    falls as soon as they start. The switch-off delay keeps them from going on
+    and off every few minutes.
+    
+    Both OFF rules switch off every load selected below, no matter who switched it
+    on, and are also checked after a restart of Home Assistant. Select switches
+    that only this automation controls.
     
     Part of the Smarting HOME HEMS G13+RCE strategy.
     Layer: W3 — Safety + Optimization
@@ -45,22 +53,94 @@ blueprint:
       selector:
         entity:
           domain: switch
+    off_delay:
+      name: Switch-off Delay (min)
+      description: "How long the surplus has to stay below 500 W before all loads go off"
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 60
+          step: 1
+          unit_of_measurement: min
 
 trigger:
+  # One trigger per step: a trigger fires only when its own threshold is crossed
   - platform: numeric_state
     entity_id: !input surplus_sensor
     above: 2000
     for:
       minutes: 2
-
-condition:
-  - condition: numeric_state
+    id: "on"
+  - platform: numeric_state
+    entity_id: !input surplus_sensor
+    above: 3000
+    for:
+      minutes: 2
+    id: "on"
+  - platform: numeric_state
+    entity_id: !input surplus_sensor
+    above: 4000
+    for:
+      minutes: 2
+    id: "on"
+  # The surplus is often there before the battery is charged enough
+  - platform: numeric_state
     entity_id: !input soc_sensor
     above: 80
+    id: "on"
+  - platform: numeric_state
+    entity_id: !input soc_sensor
+    above: 85
+    id: "on"
+  - platform: numeric_state
+    entity_id: !input soc_sensor
+    above: 90
+    id: "on"
+  - platform: numeric_state
+    entity_id: !input surplus_sensor
+    below: 500
+    for:
+      minutes: !input off_delay
+    id: "off"
+  - platform: numeric_state
+    entity_id: !input soc_sensor
+    below: 50
+    id: "off"
+  - platform: homeassistant
+    event: start
+    id: "off"
 
 action:
   - choose:
       - conditions:
+          - condition: trigger
+            id: "off"
+          - condition: or
+            conditions:
+              - condition: numeric_state
+                entity_id: !input surplus_sensor
+                below: 500
+              - condition: numeric_state
+                entity_id: !input soc_sensor
+                below: 50
+        sequence:
+          # A switch that does not answer must not leave the others on
+          - service: switch.turn_off
+            target:
+              entity_id: !input boiler_switch
+            continue_on_error: true
+          - service: switch.turn_off
+            target:
+              entity_id: !input ac_switch
+            continue_on_error: true
+          - service: switch.turn_off
+            target:
+              entity_id: !input socket2_switch
+            continue_on_error: true
+      - conditions:
+          - condition: trigger
+            id: "on"
           - condition: numeric_state
             entity_id: !input surplus_sensor
             above: 4000
@@ -78,6 +158,8 @@ action:
             target:
               entity_id: !input socket2_switch
       - conditions:
+          - condition: trigger
+            id: "on"
           - condition: numeric_state
             entity_id: !input surplus_sensor
             above: 3000
@@ -92,9 +174,14 @@ action:
             target:
               entity_id: !input ac_switch
       - conditions:
+          - condition: trigger
+            id: "on"
           - condition: numeric_state
             entity_id: !input surplus_sensor
             above: 2000
+          - condition: numeric_state
+            entity_id: !input soc_sensor
+            above: 80
         sequence:
           - service: switch.turn_on
             target:

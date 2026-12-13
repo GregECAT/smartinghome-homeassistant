@@ -1,8 +1,14 @@
 blueprint:
   name: "HEMS — RCE Cheapest Window Charge"
   description: >-
-    RCE Layer 2: When the cheapest RCE price window is active,
-    enable battery charging to buy energy at the lowest price.
+    RCE Layer 2: When the cheapest RCE price window starts, unblock battery
+    charging, so that the PV surplus goes to the battery instead of being sold
+    at the lowest price.
+    
+    With "Charge from the grid" on, the battery also buys energy from the grid
+    until the window ends. This makes sense only if your purchase price follows
+    the market (dynamic tariff): in G11, G12 or G13 the window does not make the
+    energy you buy any cheaper.
     
     Part of the Smarting HOME HEMS G13+RCE strategy.
     Layer: W2 — RCE Dynamic
@@ -23,21 +29,94 @@ blueprint:
       selector:
         entity:
           domain: binary_sensor
+    charge_from_grid:
+      name: Charge from the Grid
+      description: >-
+        For dynamic tariffs. Uses the Smarting HOME services force_charge and
+        stop_force_charge. Do not use it together with the Autopilot, which plans
+        the battery itself and takes control back after 60 minutes.
+      default: false
+      selector:
+        boolean:
+
+variables:
+  goodwe_device_id: !input goodwe_device_id
+  charge_from_grid: !input charge_from_grid
 
 trigger:
   - platform: state
     entity_id: !input cheapest_window_sensor
     to: "on"
+    id: start
+  - platform: state
+    entity_id: !input cheapest_window_sensor
+    to: "off"
+    id: end
 
 action:
-  - service: goodwe.set_parameter
-    data:
-      device_id: !input goodwe_device_id
-      parameter: battery_charge_current
-      value: "18.5"
-  - service: notify.persistent_notification
-    data:
-      title: "💰 HEMS — RCE Cheapest Window"
-      message: "Cheapest RCE window active — battery charging enabled"
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: start
+          - condition: template
+            value_template: "{{ charge_from_grid }}"
+        sequence:
+          - service: smartinghome.force_charge
+          - service: notify.persistent_notification
+            data:
+              title: "💰 HEMS — RCE Cheapest Window"
+              message: "Cheapest RCE window active — battery charging from the grid until it ends"
+      - conditions:
+          - condition: trigger
+            id: start
+        sequence:
+          - service: goodwe.set_parameter
+            data:
+              device_id: !input goodwe_device_id
+              parameter: battery_charge_current
+              value: "18.5"
+          - service: notify.persistent_notification
+            data:
+              title: "💰 HEMS — RCE Cheapest Window"
+              message: "Cheapest RCE window active — battery charging enabled"
+      - conditions:
+          - condition: trigger
+            id: end
+          - condition: template
+            value_template: >-
+              {{ charge_from_grid and device_entities(goodwe_device_id) | select('match', 'select[.]') | map('states')
+                 | select('in', ['eco_charge', 'charge_battery', 'unavailable', 'unknown']) | list | count > 0 }}
+        sequence:
+          # An inverter out of reach for a moment must not be left charging from the grid
+          - repeat:
+              while:
+                - condition: template
+                  value_template: >-
+                    {{ repeat.index <= 10 and device_entities(goodwe_device_id) | select('match', 'select[.]') | map('states')
+                       | select('in', ['eco_charge', 'charge_battery', 'unavailable', 'unknown']) | list | count > 0 }}
+              sequence:
+                - if:
+                    - condition: template
+                      value_template: >-
+                        {{ device_entities(goodwe_device_id) | select('match', 'select[.]') | map('states')
+                           | select('in', ['eco_charge', 'charge_battery']) | list | count > 0 }}
+                  then:
+                    - service: smartinghome.stop_force_charge
+                      continue_on_error: true
+                - wait_template: >-
+                    {{ device_entities(goodwe_device_id) | select('match', 'select[.]') | map('states')
+                       | select('in', ['eco_charge', 'charge_battery', 'unavailable', 'unknown']) | list | count == 0 }}
+                  timeout: "00:05:00"
+          - service: notify.persistent_notification
+            data:
+              title: "💰 HEMS — RCE Cheapest Window"
+              message: >-
+                {% if device_entities(goodwe_device_id) | select('match', 'select[.]') | map('states')
+                   | select('in', ['eco_charge', 'charge_battery']) | list | count > 0 -%}
+                The window has ended, but charging from the grid could not be stopped, check the inverter!
+                {%- else -%}
+                The window has ended — battery charging from the grid stopped
+                {%- endif %}
 
-mode: single
+# The window can start again while charging is still being stopped
+mode: restart

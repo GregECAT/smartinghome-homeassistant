@@ -2,7 +2,9 @@ blueprint:
   name: "HEMS — SOC Emergency Protection"
   description: >-
     Safety Layer 3: Emergency battery protection.
-    When SOC drops below 20%, immediately enable charging.
+    When SOC drops below 20%, immediately unblock battery charging, for example
+    after the morning sell mode, so that the battery charges from PV.
+    It does not charge from the grid.
     
     Part of the Smarting HOME HEMS G13+RCE strategy.
     Layer: W3 — SOC Safety
@@ -53,6 +55,6 @@ action:
       title: "⚠️ HEMS — SOC Emergency"
       message: >-
         Battery SOC dropped below {{ emergency_threshold }}%!
-        Emergency charging enabled. Current SOC: {{ states(soc_sensor) }}%
+        Battery charging from PV unblocked. Current SOC: {{ states(soc_sensor) }}%
 
 mode: single

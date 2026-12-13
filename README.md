@@ -438,12 +438,12 @@ service: smartinghome.generate_report
 
 - ☀️ **Morning Sell Mode** `[Layer W1]`<br/>*Schedule: 07:00 weekdays* — Block charging, enable max export.
 - 🔋 **Midday Charge Mode** `[Layer W1]`<br/>*Schedule: 13:00 weekdays* — Enable battery charging from PV.
-- 🌙 **Night Arbitrage** `[Layer W1]`<br/>*Schedule: 23:00 daily* — Off-peak charge for peak discharge.
-- 💰 **RCE Cheapest Window** `[Layer W2]`<br/>*Schedule: Dynamic* — Auto-charge during cheapest prices.
-- 🔥 **RCE Expensive Alert** `[Layer W2]`<br/>*Schedule: Dynamic* — Alert during peak prices.
-- ☀️ **PV Surplus Cascade** `[Layer W3]`<br/>*Schedule: Dynamic* — Progressive load activation (2/3/4 kW).
-- ⚡ **Voltage Protection** `[Layer W3]`<br/>*Schedule: Dynamic* — Cascade protection (252/253/254V).
-- ⚠️ **SOC Emergency** `[Layer W3]`<br/>*Schedule: Dynamic* — Emergency charge when SOC < 20%.
+- 🌙 **Night Arbitrage** `[Layer W1]`<br/>*Schedule: 23:00 daily* — Charge from the grid at off-peak prices when the forecast and SOC are low; stops at SOC 90% or 06:00.
+- 💰 **RCE Cheapest Window** `[Layer W2]`<br/>*Schedule: Dynamic* — Unblock battery charging in the cheapest window; optionally also buy from the grid (dynamic tariffs).
+- 🔥 **RCE Expensive Alert** `[Layer W2]`<br/>*Schedule: Dynamic* — Notification when the most expensive window starts.
+- ☀️ **PV Surplus Cascade** `[Layer W3]`<br/>*Schedule: Dynamic* — Progressive load activation (2/3/4 kW); all loads off below 500 W or SOC 50%.
+- ⚡ **Voltage Protection** `[Layer W3]`<br/>*Schedule: Dynamic* — Cascade protection (252/253/254V); loads off below 248V.
+- ⚠️ **SOC Emergency** `[Layer W3]`<br/>*Schedule: Dynamic* — Unblock battery charging from PV when SOC < 20%.
 
 All blueprints are located in `custom_components/smartinghome/blueprints/`.
 

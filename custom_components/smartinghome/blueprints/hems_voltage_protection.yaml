@@ -4,12 +4,17 @@ blueprint:
     Safety Layer: Voltage protection cascade to prevent PV grid disconnection.
     
     Thresholds:
-    - > 252V: Turn on boiler (3.8 kW load)
-    - > 253V: Turn on boiler + AC
-    - > 254V: Turn on boiler + AC + restore battery charging
-    - < 248V (5 min): Recovery — turn off loads, restore normal mode
+    - > 252V (30 s): Turn on boiler
+    - > 253V (30 s): Turn on boiler + AC
+    - > 254V (15 s): Turn on boiler + AC + restore battery charging
+    - < 248V (5 min): Recovery — turn off boiler + AC
     
-    Active only during daylight hours (sunrise–sunset).
+    Loads are switched on only during daylight hours (sunrise–sunset). The recovery
+    works around the clock and is also checked after a restart of Home Assistant.
+    Battery charging stays enabled after the recovery.
+    
+    The recovery switches off both loads, no matter who switched them on. Select
+    switches that only this automation controls.
     
     Part of the Smarting HOME HEMS G13+RCE strategy.
     Layer: W3 — Safety
@@ -42,24 +47,48 @@ blueprint:
           filter:
             - integration: goodwe
 
+variables:
+  boiler_switch: !input boiler_switch
+  ac_switch: !input ac_switch
+
 trigger:
+  # One trigger per step: a trigger fires only when its own threshold is crossed
   - platform: numeric_state
     entity_id: !input voltage_sensor
     above: 252
     for:
       seconds: 30
-
-condition:
-  - condition: sun
-    after: sunrise
-    before: sunset
+    id: warning
+  - platform: numeric_state
+    entity_id: !input voltage_sensor
+    above: 253
+    for:
+      seconds: 30
+    id: high
+  - platform: numeric_state
+    entity_id: !input voltage_sensor
+    above: 254
+    for:
+      seconds: 15
+    id: critical
+  - platform: numeric_state
+    entity_id: !input voltage_sensor
+    below: 248
+    for:
+      minutes: 5
+    id: recovery
+  - platform: homeassistant
+    event: start
+    id: recovery
 
 action:
   - choose:
       - conditions:
-          - condition: numeric_state
-            entity_id: !input voltage_sensor
-            above: 254
+          - condition: trigger
+            id: critical
+          - condition: sun
+            after: sunrise
+            before: sunset
         sequence:
           - service: switch.turn_on
             target:
@@ -77,9 +106,14 @@ action:
               title: "⚡ Voltage Critical > 254V"
               message: "All loads ON + battery charging restored"
       - conditions:
-          - condition: numeric_state
-            entity_id: !input voltage_sensor
-            above: 253
+          - condition: trigger
+            id: high
+          - condition: sun
+            after: sunrise
+            before: sunset
+          # Nothing to do after a jump straight to the highest step
+          - condition: template
+            value_template: "{{ expand(boiler_switch, ac_switch) | rejectattr('state', 'eq', 'on') | list | count > 0 }}"
         sequence:
           - service: switch.turn_on
             target:
@@ -92,9 +126,13 @@ action:
               title: "⚡ Voltage High > 253V"
               message: "Boiler + AC activated"
       - conditions:
-          - condition: numeric_state
-            entity_id: !input voltage_sensor
-            above: 252
+          - condition: trigger
+            id: warning
+          - condition: sun
+            after: sunrise
+            before: sunset
+          - condition: template
+            value_template: "{{ not is_state(boiler_switch, 'on') }}"
         sequence:
           - service: switch.turn_on
             target:
@@ -103,5 +141,28 @@ action:
             data:
               title: "⚡ Voltage Warning > 252V"
               message: "Boiler activated to absorb surplus"
+      - conditions:
+          - condition: trigger
+            id: recovery
+          - condition: numeric_state
+            entity_id: !input voltage_sensor
+            below: 248
+          - condition: template
+            value_template: "{{ expand(boiler_switch, ac_switch) | selectattr('state', 'eq', 'on') | list | count > 0 }}"
+        sequence:
+          # A switch that does not answer must not leave the other one on
+          - service: switch.turn_off
+            target:
+              entity_id: !input boiler_switch
+            continue_on_error: true
+          - service: switch.turn_off
+            target:
+              entity_id: !input ac_switch
+            continue_on_error: true
+          - service: notify.persistent_notification
+            data:
+              title: "⚡ Voltage Normal < 248V"
+              message: "Boiler + AC switched off"
 
-mode: single
+# Two steps can start in the same second
+mode: queued

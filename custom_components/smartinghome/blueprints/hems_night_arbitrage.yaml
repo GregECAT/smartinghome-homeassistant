@@ -2,11 +2,20 @@ blueprint:
   name: "HEMS — Night Arbitrage"
   description: >-
     G13 Layer 1: Night arbitrage — charge battery from grid at off-peak
-    prices (0.63 PLN/kWh) and discharge during afternoon peak (1.50 PLN/kWh).
+    prices (0.63 PLN/kWh), so that the house uses less energy from the grid the
+    next day (up to 1.50 PLN/kWh in the afternoon peak).
     
     Conditions: 23:00, forecast tomorrow < 8 kWh, SOC < 50%.
-    Stop: SOC > 90% or 06:00.
-    Profit potential: ~8.87 PLN per cycle.
+    Stop: SOC > 90% or 06:00, then the inverter returns to general mode: the
+    battery powers the house and charges from PV. Charging that was running
+    before a restart of Home Assistant is also stopped on time.
+    Profit potential: up to ~8.87 PLN per cycle of a 10.2 kWh battery
+    (10.2 kWh × 0.87 PLN), before losses and only if all of the energy is used
+    in the afternoon peak.
+    
+    Uses the Smarting HOME services force_charge and stop_force_charge. Do not
+    use it together with the Autopilot, which plans the battery itself and takes
+    control back after 60 minutes.
     
     Part of the Smarting HOME HEMS G13+RCE strategy.
     Layer: W1 — G13 Schedule
@@ -56,7 +65,7 @@ blueprint:
           unit_of_measurement: "%"
     soc_stop_threshold:
       name: SOC Stop Threshold (%)
-      description: "Stop charging when SOC reaches this"
+      description: "Stop charging when SOC goes above this (100: charge until 06:00)"
       default: 90
       selector:
         number:
@@ -66,6 +75,7 @@ blueprint:
           unit_of_measurement: "%"
 
 variables:
+  goodwe_device_id: !input goodwe_device_id
   forecast_sensor: !input forecast_sensor
   soc_sensor: !input soc_sensor
   soc_stop_threshold: !input soc_stop_threshold
@@ -73,43 +83,90 @@ variables:
 trigger:
   - platform: time
     at: "23:00:00"
+    id: start
+  - platform: homeassistant
+    event: start
+    id: restart
 
 condition:
-  - condition: numeric_state
-    entity_id: !input forecast_sensor
-    below: !input min_forecast_threshold
-  - condition: numeric_state
-    entity_id: !input soc_sensor
-    below: !input soc_start_threshold
+  - condition: or
+    conditions:
+      - condition: and
+        conditions:
+          - condition: trigger
+            id: start
+          - condition: numeric_state
+            entity_id: !input forecast_sensor
+            below: !input min_forecast_threshold
+          - condition: numeric_state
+            entity_id: !input soc_sensor
+            below: !input soc_start_threshold
+          - condition: numeric_state
+            entity_id: !input soc_sensor
+            below: !input soc_stop_threshold
+      - condition: and
+        conditions:
+          - condition: trigger
+            id: restart
+          - condition: time
+            after: "23:00:00"
+            before: "07:00:00"
 
 action:
-  - service: goodwe.set_parameter
-    data:
-      device_id: !input goodwe_device_id
-      parameter: battery_charge_current
-      value: "18.5"
-  - service: notify.persistent_notification
-    data:
-      title: "🌙 HEMS — Night Arbitrage Started"
-      message: >-
-        Night arbitrage started. Charging battery from grid at off-peak rate.
-        Forecast tomorrow: {{ states(forecast_sensor) }} kWh.
-        Will stop at SOC {{ soc_stop_threshold }}% or 06:00.
-  - wait_for_trigger:
-      - platform: numeric_state
-        entity_id: !input soc_sensor
-        above: !input soc_stop_threshold
-      - platform: time
-        at: "06:00:00"
-    timeout: "07:00:00"
-  - service: goodwe.set_parameter
-    data:
-      device_id: !input goodwe_device_id
-      parameter: battery_charge_current
-      value: "0"
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: start
+        sequence:
+          - service: smartinghome.force_charge
+          - service: notify.persistent_notification
+            data:
+              title: "🌙 HEMS — Night Arbitrage Started"
+              message: >-
+                Night arbitrage started. Charging battery from grid at off-peak rate.
+                Forecast tomorrow: {{ states(forecast_sensor) }} kWh.
+                Will stop at SOC {{ soc_stop_threshold }}% or 06:00.
+    default:
+      # After a restart: give the inverter time to connect, go on only if it is charging
+      - delay: "00:05:00"
+      - wait_template: >-
+          {{ device_entities(goodwe_device_id) | select('match', 'select[.]') | map('states')
+             | select('in', ['unavailable', 'unknown']) | list | count == 0 }}
+        timeout: "01:00:00"
+      - condition: template
+        value_template: >-
+          {{ device_entities(goodwe_device_id) | select('match', 'select[.]') | map('states')
+             | select('in', ['eco_charge', 'charge_battery']) | list | count > 0 }}
+  - wait_template: "{{ states(soc_sensor) | float(0) > soc_stop_threshold or 6 <= now().hour < 23 }}"
+  # An inverter out of reach for a moment must not be left charging from the grid
+  - repeat:
+      while:
+        - condition: template
+          value_template: >-
+            {{ repeat.index <= 10 and device_entities(goodwe_device_id) | select('match', 'select[.]') | map('states')
+               | select('in', ['eco_charge', 'charge_battery', 'unavailable', 'unknown']) | list | count > 0 }}
+      sequence:
+        - if:
+            - condition: template
+              value_template: >-
+                {{ device_entities(goodwe_device_id) | select('match', 'select[.]') | map('states')
+                   | select('in', ['eco_charge', 'charge_battery']) | list | count > 0 }}
+          then:
+            - service: smartinghome.stop_force_charge
+              continue_on_error: true
+        - wait_template: >-
+            {{ device_entities(goodwe_device_id) | select('match', 'select[.]') | map('states')
+               | select('in', ['eco_charge', 'charge_battery', 'unavailable', 'unknown']) | list | count == 0 }}
+          timeout: "00:05:00"
   - service: notify.persistent_notification
     data:
       title: "🌙 HEMS — Night Arbitrage Complete"
-      message: "Night charge complete. SOC: {{ states(soc_sensor) }}%"
+      message: >-
+        {% if device_entities(goodwe_device_id) | select('match', 'select[.]') | map('states')
+           | select('in', ['eco_charge', 'charge_battery']) | list | count > 0 -%}
+        Charging from the grid could not be stopped, check the inverter!
+        {%- else -%}
+        Night charge complete.
+        {%- endif %} SOC: {{ states(soc_sensor) }}%
 
 mode: single
