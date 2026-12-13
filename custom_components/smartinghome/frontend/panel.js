@@ -277,6 +277,43 @@ class SmartingHomePanel extends HTMLElement {
     if (!this._hasBattery && this._activeTab === 'battery') this._switchTab('overview');
   }
 
+  /* ── Loads the Autopilot may switch (backend: managed_loads.py) ── */
+  // '' = not chosen: the Autopilot does not use that load and its cards are hidden
+  get _loads() {
+    const other = this._settings?.managed_loads || {};
+    return {
+      boiler: this._settings?.boiler_surplus?.entity || '',
+      ac: other.ac || '',
+      socket2: other.socket2 || '',
+    };
+  }
+
+  // hides everything marked .needs-boiler / .needs-ac / .needs-socket2 / .needs-loads (CSS on :host)
+  _applyLoadsView() {
+    const loads = this._loads;
+    for (const [role, entity] of Object.entries(loads)) this.toggleAttribute(`no-${role}`, !entity);
+    this.toggleAttribute('no-loads', !Object.values(loads).some(Boolean));
+  }
+
+  _cardHidden(card) {
+    const loads = this._loads;
+    const missing = { battery: !this._hasBattery, loads: !Object.values(loads).some(Boolean),
+      boiler: !loads.boiler, ac: !loads.ac, socket2: !loads.socket2 };
+    return Object.keys(missing).some(k => missing[k] && card.classList.contains(`needs-${k}`));
+  }
+
+  // <option>s of a load picker; the current entity stays on the list also when HA does not know it
+  _loadOptions(current, domains = 'switch|input_boolean', none = '— nie wybrano —') {
+    const states = this._hass?.states || {};
+    const skip = /blokada|child|lock|indicator|status_light|overlay|sound|motion|smarting|hems|homekit/i;
+    const others = Object.keys(states).sort()
+      .filter(k => new RegExp(`^(${domains})\\.`).test(k) && !skip.test(k) && k !== current);
+    return [...(none && current ? [''] : []), current, ...others].map(e => {
+      const label = e ? `${states[e]?.attributes?.friendly_name || e} (${e})` : none;
+      return `<option value="${this._esc(e)}"${e === current ? ' selected' : ''}>${this._esc(label)}</option>`;
+    }).join('');
+  }
+
   _switchTab(tab) {
     this._activeTab = tab;
     this.shadowRoot.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
@@ -845,6 +882,7 @@ class SmartingHomePanel extends HTMLElement {
       this._settings = await this._getSettings();
       this._settingsLoaded = true;
       this._applyBatteryView();
+      this._applyLoadsView();
       // Day/night energy: computed server-side — no browser restore needed
       this._updateKeyStatus();
       // Restore model selections
@@ -4738,10 +4776,6 @@ class SmartingHomePanel extends HTMLElement {
     shed: 'Wyłącz, gdy dom ciągnie z sieci ponad moc baterii',
     off: 'Bez sterowania',
   };
-  static GUARD_DEFAULTS = [
-    { entity: 'switch.drugie_gniazdko', name: 'Grzejnik', power_w: 2000, mode: 'shed' },
-    { entity: 'switch.klimatyzacja_socket_1', name: 'Klimatyzator', power_w: 1200, mode: 'off' },
-  ];
 
   async _loadForecastStatus() {
     if (!this._hass?.connection) return;
@@ -4750,6 +4784,7 @@ class SmartingHomePanel extends HTMLElement {
     } catch (e) { this._fcStatus = null; }
     this._renderForecastStatus();
     this._renderBoilerSurplus();
+    this._renderLoads();
     this._renderPeakGuard();
     this._renderVoltageGuard();
   }
@@ -4758,19 +4793,22 @@ class SmartingHomePanel extends HTMLElement {
     const el = this.shadowRoot.getElementById('hems-w4b-content');
     if (!el) return;
     const st = (this._fcStatus || {}).boiler || {};
-    const cfg = { enabled: true, entity: 'switch.bojler_3800', window: [10, 16], min_soc: 98, min_export_w: 3000,
+    const cfg = { enabled: true, window: [10, 16], min_soc: 98, min_export_w: 3000,
       ...(this._settings.boiler_surplus || {}) };
-    const ent = this._hass?.states?.[cfg.entity];
-    const state = ent?.state || 'brak encji';
+    const entity = this._loads.boiler;
+    const state = this._hass?.states?.[entity]?.state || 'brak encji';
     const sumEl = this.shadowRoot.getElementById('hems-w4b-sum');
-    if (sumEl) sumEl.textContent = !cfg.enabled ? 'wyłączony'
+    if (sumEl) sumEl.textContent = !entity ? 'nie wybrano bojlera' : !cfg.enabled ? 'wyłączony'
       : `${cfg.window[0]}:00–${cfg.window[1]}:00 · bojler ${state === 'on' ? 'włączony' : state === 'off' ? 'czeka' : state}`;
     const inputStyle = 'background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:6px;padding:4px;width:70px';
     el.innerHTML = `
-      <div style="color:#94a3b8; margin-bottom:8px">Woda jest grzana piecem C.O.; bojler służy tylko do odebrania nadwyżki PV.
+      <div style="color:#94a3b8; margin-bottom:8px">Bojler odbiera tu tylko nadwyżkę PV.
         W oknie południowym, gdy ${this._hasBattery ? 'bateria jest pełna i ' : ''}energia płynie do sieci, bojler się włącza zamiast sprzedawać tanio.
         Wyłącza się, gdy nadwyżka zniknie (${this._hasBattery ? 'bateria zaczyna oddawać prąd, ' : ''}dom bierze z sieci) lub kończy się okno.
-        Wysokie napięcie przy eksporcie (≥ 252 V) też go włącza. Harmonogram godzinowy bojlera pozostaje wyłączony.</div>
+        Wysokie napięcie przy eksporcie (≥ 252 V) też go włącza. Bez wybranego bojlera Autopilot nie steruje żadnym.
+        Gdy odznaczysz „Włączony”, wybrany bojler włączają progi nadwyżki z karty W4.</div>
+      <label style="display:block; margin-bottom:10px">Przełącznik bojlera:
+        <select id="w4b-entity" style="background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:6px;padding:4px;max-width:100%">${this._loadOptions(entity)}</select></label>
       <div style="display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-bottom:8px">
         <label style="display:flex; gap:6px; align-items:center; cursor:pointer"><input type="checkbox" id="w4b-en" ${cfg.enabled ? 'checked' : ''}/> <b>Włączony</b></label>
         <span>Okno: <input type="number" id="w4b-start" min="0" max="23" value="${cfg.window[0]}" style="${inputStyle}"/> – <input type="number" id="w4b-end" min="1" max="24" value="${cfg.window[1]}" style="${inputStyle}"/> h</span>
@@ -4780,8 +4818,8 @@ class SmartingHomePanel extends HTMLElement {
         <button onclick="this.getRootNode().host._saveBoilerSurplus()" style="background:#2ecc71;color:#0f172a;border:none;border-radius:6px;padding:6px 14px;font-weight:700;cursor:pointer">💾 Zapisz</button>
         <span id="w4b-saved" style="font-size:11px; color:#2ecc71"></span>
       </div>
-      <div>Bojler (<code>${cfg.entity}</code>): <b style="color:${state === 'on' ? '#f7b731' : state === 'off' ? '#94a3b8' : '#e67e22'}">${state === 'on' ? '🔥 włączony (grzeje, gdy termostat bojlera tego wymaga)' : state === 'off' ? 'wyłączony' : state}</b>
-        ${st.owned ? ' · włączony przez autopilota' : ''}${st.reason ? ` · ostatnio: ${st.reason}` : ''}</div>
+      <div>${!entity ? '' : `Bojler (<code>${this._esc(entity)}</code>): <b style="color:${state === 'on' ? '#f7b731' : state === 'off' ? '#94a3b8' : '#e67e22'}">${state === 'on' ? '🔥 włączony (grzeje, gdy termostat bojlera tego wymaga)' : state === 'off' ? 'wyłączony' : this._esc(state)}</b>
+        ${st.owned ? ' · włączony przez autopilota' : ''}${st.reason ? ` · ostatnio: ${st.reason}` : ''}`}</div>
       <div style="font-size:10px; color:#64748b; margin-top:6px">CWU maks.: temperatura z czujnika zasobnika CWU w module „Ogrzewanie”${st.water_hot ? ' — <b style="color:#f7b731">woda już nagrzana, bojler nie będzie włączany</b>' : ''}. Puste pole = bez limitu.</div>`;
   }
 
@@ -4790,6 +4828,7 @@ class SmartingHomePanel extends HTMLElement {
     const prev = this._settings.boiler_surplus || {};
     const cfg = {
       ...prev,
+      entity: v('w4b-entity').value,
       enabled: v('w4b-en').checked,
       window: [parseInt(v('w4b-start').value) || 10, parseInt(v('w4b-end').value) || 16],
       min_soc: parseFloat(v('w4b-soc').value) || 98,
@@ -4797,7 +4836,40 @@ class SmartingHomePanel extends HTMLElement {
       water_max_c: (() => { const w = parseFloat(v('w4b-water').value); return Number.isFinite(w) && w > 0 ? Math.min(Math.max(w, 30), 90) : null; })(),
     };
     await this._savePanelSettings({ boiler_surplus: cfg });
-    const el = v('w4b-saved'); if (el) el.textContent = '✓ Zapisano — autopilot użyje w ciągu 5 min';
+    this._applyLoadsView();
+    const el = v('w4b-saved'); if (el) el.textContent = '✓ Zapisano';
+    setTimeout(() => this._loadForecastStatus(), 1500);
+  }
+
+  /* ── W4: loads switched by the PV surplus cascade ── */
+  _renderLoads() {
+    const el = this.shadowRoot.getElementById('hems-loads-content');
+    if (!el) return;
+    const loads = this._loads;
+    const row = (role, label) => `<label style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:6px">
+        <span style="min-width:265px">${label}</span>
+        <select id="loads-${role}" style="background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:6px;padding:4px;max-width:100%">${this._loadOptions(loads[role])}</select></label>`;
+    el.innerHTML = `
+      <div style="color:#94a3b8; margin-bottom:8px">Autopilot włącza te odbiorniki, gdy zostaje nadwyżka PV, i wyłącza je, gdy zniknie.
+        Puste pole = Autopilot niczego nie włącza. Bojler wybierasz w karcie W4b.</div>
+      ${row('ac', 'Od 3 kW nadwyżki (np. klimatyzator)')}
+      ${row('socket2', 'Od 4 kW nadwyżki (np. grzejnik w gniazdku)')}
+      <div style="display:flex; gap:8px; align-items:center; margin-top:8px">
+        <button onclick="this.getRootNode().host._saveLoads()" style="background:#2ecc71;color:#0f172a;border:none;border-radius:6px;padding:6px 14px;font-weight:700;cursor:pointer">💾 Zapisz</button>
+        <span id="loads-saved" style="font-size:11px; color:#2ecc71"></span>
+      </div>
+      <div style="font-size:10px; color:#64748b; margin-top:6px">Przy zmianie strategii Autopilot wyłącza automatyzacje Home Assistanta, które sterują wybranymi odbiornikami, żeby nie działały przeciwko sobie.</div>`;
+  }
+
+  async _saveLoads() {
+    const loads = {};
+    for (const role of ['ac', 'socket2']) {
+      const entity = this.shadowRoot.getElementById(`loads-${role}`).value;
+      if (entity) loads[role] = entity;
+    }
+    await this._savePanelSettings({ managed_loads: loads });
+    this._applyLoadsView();
+    const el = this.shadowRoot.getElementById('loads-saved'); if (el) el.textContent = '✓ Zapisano';
     setTimeout(() => this._loadForecastStatus(), 1500);
   }
 
@@ -5058,8 +5130,8 @@ class SmartingHomePanel extends HTMLElement {
     const inp = 'background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:6px;padding:4px;width:70px';
     el.innerHTML = `
       <div style="color:#94a3b8; margin-bottom:8px">Falownik wyłącza się, gdy średnia 10-minutowa napięcia przekroczy ${cfg.limit_v} V.
-        Przy eksporcie i średniej ≥ ${cfg.target_v} V: ${this._hasBattery ? 'najpierw bateria przejmuje energię, ' : ''}bojler włącza W4b, potem limit oddawania do sieci spada co ${cfg.step_w} W
-        (co najmniej co 3 min). Gdy średnia spadnie poniżej ${cfg.release_v} V na 10 min, limit wraca. Klimatyzator nie jest już włączany „na marne”.</div>
+        Przy eksporcie i średniej ≥ ${cfg.target_v} V: ${this._hasBattery ? 'najpierw bateria przejmuje energię, ' : ''}${this._loads.boiler ? 'bojler włącza W4b, potem ' : ''}limit oddawania do sieci spada co ${cfg.step_w} W
+        (co najmniej co 3 min). Gdy średnia spadnie poniżej ${cfg.release_v} V na 10 min, limit wraca.</div>
       <div style="margin-bottom:8px">Średnia 10 min: ${means || '—'}
         ${st.cap_w != null ? ` · <b style="color:#e67e22">limit oddawania ${st.cap_w} W</b>` : ' · bez ograniczeń'}
         ${st.exceeding ? ' · <b style="color:#e74c3c">przekroczenie trwa</b>' : ''}
@@ -5072,7 +5144,7 @@ class SmartingHomePanel extends HTMLElement {
         <button onclick="this.getRootNode().host._saveVoltageGuard()" style="background:#2ecc71;color:#0f172a;border:none;border-radius:6px;padding:6px 14px;font-weight:700;cursor:pointer">💾 Zapisz</button>
         <span id="vg-saved" style="font-size:11px; color:#2ecc71"></span>
       </div>
-      <div style="font-size:10px; color:#64748b; margin-top:6px">Wyłączony = dawna kaskada (bojler → klimatyzator → ładowanie). Raport przekroczeń do reklamacji: zakładka ⚡ Energia.</div>`;
+      <div style="font-size:10px; color:#64748b; margin-top:6px">Wyłączony = dawna kaskada: włącza wybrane odbiorniki, potem ładowanie. Raport przekroczeń do reklamacji: zakładka ⚡ Energia.</div>`;
   }
 
   async _saveVoltageGuard() {
@@ -5280,7 +5352,7 @@ class SmartingHomePanel extends HTMLElement {
     const cfg = this._settings.peak_load_control || {};
     return {
       enabled: cfg.enabled !== false,
-      devices: (cfg.devices || SmartingHomePanel.GUARD_DEFAULTS).map(d => ({ ...d })),
+      devices: (cfg.devices || []).map(d => ({ ...d })),
     };
   }
 
@@ -5293,9 +5365,6 @@ class SmartingHomePanel extends HTMLElement {
     const shed = guard.shed || {};
     const overridden = new Set(guard.overridden || []);
     const states = this._hass?.states || {};
-    const candidates = Object.keys(states)
-      .filter(k => /^(switch|input_boolean|climate|water_heater|fan|light)\./.test(k) && !/blokada|child|lock|indicator|status_light|overlay|sound|motion|smarting|hems|homekit/i.test(k))
-      .sort();
     const esc = (t) => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const inputStyle = 'background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:6px;padding:4px';
     const rows = cfg.devices.map((d, i) => {
@@ -5303,8 +5372,7 @@ class SmartingHomePanel extends HTMLElement {
       const tag = shed[d.entity] ? '<span style="color:#e74c3c">⏸️ wyłączony przez strażnika</span>'
         : overridden.has(d.entity) ? '<span style="color:#f39c12">✋ włączony ręcznie — do końca szczytu bez zmian</span>'
         : `<span style="color:${stt === 'on' ? '#2ecc71' : stt === 'off' ? '#94a3b8' : '#e67e22'}">${stt === 'on' ? 'włączony' : stt === 'off' ? 'wyłączony' : esc(stt)}</span>`;
-      const opts = [d.entity, ...candidates.filter(c => c !== d.entity)].map(c =>
-        `<option value="${esc(c)}" ${c === d.entity ? 'selected' : ''}>${esc(states[c]?.attributes?.friendly_name || c)} (${esc(c)})</option>`).join('');
+      const opts = this._loadOptions(d.entity, 'switch|input_boolean|climate|water_heater|fan|light', d.entity ? '' : '— wybierz —');
       return `<div style="display:grid; grid-template-columns:1.1fr 2fr 0.7fr 2fr auto; gap:6px; align-items:center; margin-bottom:6px">
         <input value="${esc(d.name)}" onchange="this.getRootNode().host._guardSet(${i}, 'name', this.value)" style="${inputStyle}" />
         <select onchange="this.getRootNode().host._guardSet(${i}, 'entity', this.value)" style="${inputStyle}">${opts}</select>
@@ -5397,9 +5465,9 @@ class SmartingHomePanel extends HTMLElement {
     const uvIndex = parseFloat(this._s("sensor.ecowitt_uv_index_9747") || "0");
 
     // Device states
-    const boilerState = this._s("switch.bojler_3800") || "unknown";
-    const acState = this._s("switch.klimatyzacja_socket_1") || "unknown";
-    const pumpState = this._s("switch.pompa_zalania_socket_1") || "unknown";
+    const loads = this._loads;
+    const isOn = (entity) => !!entity && this._s(entity) === "on";
+    const boilerOn = isOn(loads.boiler), acOn = isOn(loads.ac), socketOn = isOn(loads.socket2);
     // EMS mode is what HEMS actually drives (charge_battery / discharge_battery / battery_standby / auto)
     const emsSel = this._s("select.goodwe_ems_mode");
     const invMode = (emsSel && emsSel !== "unavailable" && emsSel !== "unknown")
@@ -5606,7 +5674,7 @@ class SmartingHomePanel extends HTMLElement {
 
     setStatus("hac-rce-neg-st", rceMwh < 0 ? "on" : "off");
     this._setText("hac-rn-mwh", `${rceMwh.toFixed(0)} PLN`);
-    this._setText("hac-rn-blr", boilerState === "on" ? "✅ ON" : "OFF");
+    this._setText("hac-rn-blr", boilerOn ? "✅ ON" : "OFF");
 
     // ═══ W3: SOC SAFETY ═══
     setStatus("hac-soc-11-st", hour === 11 && soc < 50 ? "on" : (hour < 11 ? "wait" : "off"));
@@ -5631,11 +5699,11 @@ class SmartingHomePanel extends HTMLElement {
     // ═══ W4: VOLTAGE + SURPLUS ═══
     setStatus("hac-volt-blr-st", vMax > 252 ? "on" : "off");
     this._setText("hac-vb-vmax", `${vMax.toFixed(1)} V`);
-    this._setText("hac-vb-blr", boilerState === "on" ? "✅ ON" : "OFF");
+    this._setText("hac-vb-blr", boilerOn ? "✅ ON" : "OFF");
 
     setStatus("hac-volt-ac-st", vMax > 253 ? "on" : "off");
     this._setText("hac-va-vmax", `${vMax.toFixed(1)} V`);
-    this._setText("hac-va-ac", acState === "on" ? "✅ ON" : "OFF");
+    this._setText("hac-va-ac", acOn ? "✅ ON" : "OFF");
 
     setStatus("hac-volt-chrg-st", vMax > 254 ? "on" : "off");
     this._setText("hac-vc-vmax", `${vMax.toFixed(1)} V`);
@@ -5645,15 +5713,15 @@ class SmartingHomePanel extends HTMLElement {
     this._setText("hac-sb-sur", this._pw(surplus));
     this._setText("hac-sb-soc", `${soc}%`);
 
-    setStatus("hac-sur-ac-st", surplus > 3000 && soc > 85 && boilerState === "on" ? "on" : "off");
+    setStatus("hac-sur-ac-st", surplus > 3000 && soc > 85 && (boilerOn || !loads.boiler) ? "on" : "off");
     this._setText("hac-sa-sur", this._pw(surplus));
     this._setText("hac-sa-soc", `${soc}%`);
 
-    setStatus("hac-sur-sock-st", surplus > 4000 && soc > 90 && boilerState === "on" && acState === "on" ? "on" : "off");
+    setStatus("hac-sur-sock-st", surplus > 4000 && soc > 90 && (boilerOn || !loads.boiler) && (acOn || !loads.ac) ? "on" : "off");
     this._setText("hac-ss-sur", this._pw(surplus));
     this._setText("hac-ss-soc", `${soc}%`);
 
-    setStatus("hac-emergency-st", soc < 50 && (boilerState === "on" || acState === "on") ? "on" : "off");
+    setStatus("hac-emergency-st", soc < 50 && (boilerOn || acOn || socketOn) ? "on" : "off");
     this._setText("hac-em-soc", `${soc}%`);
 
     // ═══ W5: SMART PRE-PEAK ═══
@@ -5682,17 +5750,6 @@ class SmartingHomePanel extends HTMLElement {
     this._setText("hac-pr-pv", this._pw(pvPower));
 
     // ═══ OTHER ═══
-    const boilerSchedule = [6, 7, 14, 15, 17, 18];
-    const boilerOn = (hour === 6 || hour === 14 || hour === 17);
-    setStatus("hac-boiler-st", boilerState === "on" ? "on" : boilerOn ? "wait" : "off");
-    this._setText("hac-bl-state", boilerState === "on" ? "✅ ON" : "OFF");
-    const nextBoiler = boilerSchedule.find(h => h > hour) || boilerSchedule[0];
-    this._setText("hac-bl-time", `Następny: ${String(nextBoiler).padStart(2,'0')}:00`);
-
-    this._setText("hac-pm-sensor", "—");
-    this._setText("hac-pm-pump", pumpState === "on" ? "✅ ON" : "OFF");
-    setStatus("hac-pump-st", pumpState === "on" ? "on" : "off");
-
     setStatus("hac-report-st", hour === 21 ? "on" : (hour > 21 ? "off" : "wait"));
     const pvTodayVal = parseFloat(this._fm("pv_today")) || 0;
     const expTodayVal = this._nm("grid_export_today") || 0;
@@ -5716,9 +5773,8 @@ class SmartingHomePanel extends HTMLElement {
     const countActive = (layerId) => {
       const body = this.shadowRoot.getElementById(layerId);
       if (!body) return { total: 0, active: 0 };
-      const cards = body.querySelectorAll('.hems-auto-card');
-      const active = body.querySelectorAll('.hems-auto-card.is-active');
-      return { total: cards.length, active: active.length };
+      const cards = [...body.querySelectorAll('.hems-auto-card')].filter(c => !this._cardHidden(c));
+      return { total: cards.length, active: cards.filter(c => c.classList.contains('is-active')).length };
     };
 
     const w0 = countActive('hems-w0-body');
@@ -10279,6 +10335,8 @@ class SmartingHomePanel extends HTMLElement {
       <style>
         :host { display: block; height: 100%; color-scheme: dark; }
         :host([no-battery]) .needs-battery { display: none !important; }
+        :host([no-boiler]) .needs-boiler, :host([no-ac]) .needs-ac,
+        :host([no-socket2]) .needs-socket2, :host([no-loads]) .needs-loads { display: none !important; }
         * { box-sizing: border-box; margin: 0; padding: 0; }
         select, option { color-scheme: dark; background-color: #1e293b; color: #e0e6ed; }
 
@@ -13027,10 +13085,10 @@ class SmartingHomePanel extends HTMLElement {
               <!-- Ujemna cena -->
               <div class="hems-auto-card" id="hac-rce-neg">
                 <div class="hac-top"><span class="hac-icon">🤑</span><span class="hac-name">Ujemna cena → DARMOWA!</span><span class="hac-status" id="hac-rce-neg-st">—</span></div>
-                <div class="hac-desc">RCE ujemna → darmowa energia! Ładuj baterię + bojler ON.</div>
+                <div class="hac-desc">RCE ujemna → darmowa energia! Ładuj baterię<span class="needs-boiler"> + bojler ON</span>.</div>
                 <div class="hac-sensors">
                   <span class="hs-label">RCE (MWh):</span><span class="hs-val" id="hac-rn-mwh">—</span>
-                  <span class="hs-label">Bojler:</span><span class="hs-val" id="hac-rn-blr">—</span>
+                  <span class="hs-label needs-boiler">Bojler:</span><span class="hs-val needs-boiler" id="hac-rn-blr">—</span>
                 </div>
               </div>
             </div>
@@ -13160,8 +13218,10 @@ class SmartingHomePanel extends HTMLElement {
               <span class="hl-chevron">▼</span>
             </div>
             <div class="hems-layer-body" id="hems-w4-body">
+              <!-- Which loads the cascade may switch (settings "managed_loads") -->
+              <div style="grid-column:1/-1; font-size:12px; color:#cbd5e1" id="hems-loads-content">Ładowanie…</div>
               <!-- Napięcie: Bojler -->
-              <div class="hems-auto-card" id="hac-volt-blr">
+              <div class="hems-auto-card needs-boiler" id="hac-volt-blr">
                 <div class="hac-top"><span class="hac-icon">⚡</span><span class="hac-name">Napięcie → Bojler</span><span class="hac-status" id="hac-volt-blr-st">—</span></div>
                 <div class="hac-desc">&gt;252V przy eksporcie → Bojler ON — realizuje W4b (bojler z nadwyżki PV).</div>
                 <div class="hac-sensors">
@@ -13175,7 +13235,7 @@ class SmartingHomePanel extends HTMLElement {
                 <div style="font-size:12px; color:#cbd5e1" id="hems-vguard-content">Ładowanie…</div>
               </div>
               <!-- Nadwyżka: Bojler -->
-              <div class="hems-auto-card" id="hac-sur-blr">
+              <div class="hems-auto-card needs-boiler" id="hac-sur-blr">
                 <div class="hac-top"><span class="hac-icon">☀️</span><span class="hac-name">Nadwyżka → Bojler</span><span class="hac-status" id="hac-sur-blr-st">—</span></div>
                 <div class="hac-desc">Bojlerem steruje W4b: okno południowe,<span class="needs-battery"> bateria pełna,</span> eksport do sieci.</div>
                 <div class="hac-sensors">
@@ -13184,7 +13244,7 @@ class SmartingHomePanel extends HTMLElement {
                 </div>
               </div>
               <!-- Nadwyżka: Klima -->
-              <div class="hems-auto-card" id="hac-sur-ac">
+              <div class="hems-auto-card needs-ac" id="hac-sur-ac">
                 <div class="hac-top"><span class="hac-icon">❄️</span><span class="hac-name">Nadwyżka → Klima</span><span class="hac-status" id="hac-sur-ac-st">—</span></div>
                 <div class="hac-desc">&gt;3kW nadwyżki<span class="needs-battery"> + SOC &gt;85%</span> → Klima ON.</div>
                 <div class="hac-sensors">
@@ -13193,16 +13253,16 @@ class SmartingHomePanel extends HTMLElement {
                 </div>
               </div>
               <!-- Nadwyżka: Gniazdko -->
-              <div class="hems-auto-card" id="hac-sur-sock">
-                <div class="hac-top"><span class="hac-icon">🔌</span><span class="hac-name">Nadwyżka → Gniazdko 2</span><span class="hac-status" id="hac-sur-sock-st">—</span></div>
-                <div class="hac-desc">&gt;4kW nadwyżki<span class="needs-battery"> + SOC &gt;90%</span> + klima → Gniazdko ON.</div>
+              <div class="hems-auto-card needs-socket2" id="hac-sur-sock">
+                <div class="hac-top"><span class="hac-icon">🔌</span><span class="hac-name">Nadwyżka → Gniazdko</span><span class="hac-status" id="hac-sur-sock-st">—</span></div>
+                <div class="hac-desc">&gt;4kW nadwyżki<span class="needs-battery"> + SOC &gt;90%</span> → Gniazdko ON.</div>
                 <div class="hac-sensors">
                   <span class="hs-label">Nadwyżka:</span><span class="hs-val" id="hac-ss-sur">—</span>
                   <span class="hs-label needs-battery">SOC:</span><span class="hs-val needs-battery" id="hac-ss-soc">—</span>
                 </div>
               </div>
               <!-- Awaryjne OFF -->
-              <div class="hems-auto-card needs-battery" id="hac-emergency">
+              <div class="hems-auto-card needs-battery needs-loads" id="hac-emergency">
                 <div class="hac-top"><span class="hac-icon">🚨</span><span class="hac-name">Awaryjne OFF</span><span class="hac-status" id="hac-emergency-st">—</span></div>
                 <div class="hac-desc">SOC &lt; 50% → wyłącz wszystkie obciążenia.</div>
                 <div class="hac-sensors">
@@ -13287,29 +13347,11 @@ class SmartingHomePanel extends HTMLElement {
               <div class="hl-left">
                 <span class="hl-tag" style="background:rgba(149,165,166,0.15);color:#95a5a6">+</span>
                 <span class="hl-name">Inne automatyzacje</span>
-                <span style="font-size:10px;color:#64748b" id="hems-other-count">4 automatyzacje</span>
+                <span style="font-size:10px;color:#64748b" id="hems-other-count">2 automatyzacje</span>
               </div>
               <span class="hl-chevron">▼</span>
             </div>
             <div class="hems-layer-body" id="hems-other-body">
-              <!-- Boiler harmonogram -->
-              <div class="hems-auto-card" id="hac-boiler">
-                <div class="hac-top"><span class="hac-icon">🔥</span><span class="hac-name">Harmonogram boilera</span><span class="hac-status" id="hac-boiler-st">—</span></div>
-                <div class="hac-desc">Automatyczne wł/wył: 06/07, 14/15, 17/18.</div>
-                <div class="hac-sensors">
-                  <span class="hs-label">Bojler:</span><span class="hs-val" id="hac-bl-state">—</span>
-                  <span class="hs-label">Czas:</span><span class="hs-val" id="hac-bl-time">—</span>
-                </div>
-              </div>
-              <!-- Pompa piwnica -->
-              <div class="hems-auto-card" id="hac-pump">
-                <div class="hac-top"><span class="hac-icon">💧</span><span class="hac-name">Pompa piwnica</span><span class="hac-status" id="hac-pump-st">—</span></div>
-                <div class="hac-desc">Czujnik zalania → pompa ON/OFF z 1 min opóźnieniem.</div>
-                <div class="hac-sensors">
-                  <span class="hs-label">Czujnik:</span><span class="hs-val" id="hac-pm-sensor">—</span>
-                  <span class="hs-label">Pompa:</span><span class="hs-val" id="hac-pm-pump">—</span>
-                </div>
-              </div>
               <!-- Raport dobowy -->
               <div class="hems-auto-card" id="hac-report">
                 <div class="hac-top"><span class="hac-icon">📊</span><span class="hac-name">Raport dobowy (21:00)</span><span class="hac-status" id="hac-report-st">—</span></div>
@@ -15293,8 +15335,21 @@ class SmartingHomePanel extends HTMLElement {
     surplus_gniazdko: { desc: '>4kW nadwyżki → Gniazdko ON.' },
   };
 
+  // action → the load it switches (backend: _ACTION_LOAD in managed_loads.py)
+  static ACTION_LOADS = {
+    voltage_boiler: 'boiler', surplus_boiler: 'boiler',
+    voltage_klima: 'ac', surplus_klima: 'ac',
+    surplus_gniazdko: 'socket2',
+  };
+
   _getActionDefs() {
-    const all = this._allActionDefs();
+    const loads = this._loads;
+    const defs = this._allActionDefs();
+    const all = { ...defs, actions: defs.actions.filter(a => {
+      if (a.id === 'surplus_emergency_off') return Object.values(loads).some(Boolean);
+      const role = SmartingHomePanel.ACTION_LOADS[a.id];
+      return !role || !!loads[role];
+    }) };
     if (this._hasBattery) return all;
     const keep = SmartingHomePanel.ACTIONS_WITHOUT_BATTERY;
     return {
@@ -15347,7 +15402,7 @@ class SmartingHomePanel extends HTMLElement {
         // W4 Surplus
         { id: 'surplus_boiler', cat: 'w4_surplus', icon: '☀️', name: 'Nadwyżka → Bojler', desc: '>2kW nadwyżki + SOC >80% → Bojler ON.', always: true, slots: ['pv_surplus', 'battery_soc'] },
         { id: 'surplus_klima', cat: 'w4_surplus', icon: '❄️', name: 'Nadwyżka → Klima', desc: '>3kW nadwyżki + SOC >85% → Klima ON.', always: true, slots: ['pv_surplus', 'battery_soc'] },
-        { id: 'surplus_gniazdko', cat: 'w4_surplus', icon: '🔌', name: 'Nadwyżka → Gniazdko 2', desc: '>4kW nadwyżki + SOC >90% → Gniazdko ON.', always: true, slots: ['pv_surplus', 'battery_soc'] },
+        { id: 'surplus_gniazdko', cat: 'w4_surplus', icon: '🔌', name: 'Nadwyżka → Gniazdko', desc: '>4kW nadwyżki + SOC >90% → Gniazdko ON.', always: true, slots: ['pv_surplus', 'battery_soc'] },
         { id: 'surplus_emergency_off', cat: 'w4_surplus', icon: '🚨', name: 'Awaryjne OFF', desc: 'SOC < 50% → wyłącz obciążenia.', always: true, slots: ['battery_soc'] },
         // W5
         { id: 'morning_check_0530', cat: 'w5_weather', icon: '🌧️⚡', name: '05:30 poranny check', desc: 'SOC <80% + PV <10kWh → ładuj z sieci do 07:00.', slots: ['forecast_today', 'battery_soc'] },
@@ -15512,7 +15567,7 @@ class SmartingHomePanel extends HTMLElement {
     if (!container) return;
 
     // Avoid re-rendering if already populated (except first time or strategy change)
-    const newKey = `${this._autopilotActiveStrategy || 'none'}${this._hasBattery ? '' : '|no-battery'}`;
+    const newKey = `${this._autopilotActiveStrategy || 'none'}${this._hasBattery ? '' : '|no-battery'}|${Object.values(this._loads).map(e => (e ? 1 : 0)).join('')}`;
     if (this._lastRenderedActionsKey === newKey && container.children.length > 0) return;
     this._lastRenderedActionsKey = newKey;
 

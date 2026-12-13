@@ -782,7 +782,7 @@ Provide EXACTLY 3 sections:
 
 ═══ SYSTEM CONFIGURATION ═══
 {chr(10).join(system_lines)}
-- Managed Loads: Boiler 3.8kW, AC, Smart Socket
+- Managed Loads: {_loads_summary(current_data)}
 
 ═══ CURRENT STATE ({now.strftime('%Y-%m-%d')} {day_names[weekday]} {now.strftime('%H:%M')}) ═══
 - PV Power: {current_data.get('pv_power', 0)} W
@@ -847,7 +847,7 @@ TOTALS:
 - W1: Tariff Schedule — automatic mode switching based on zone transitions.
 - W2: RCE Dynamic — cheapest/most expensive windows, thresholds 150/300/500 PLN/MWh.
 - W3: SOC Safety — tariff-aware: expensive hours PV-only, cheap hours normal. Emergency SOC <5%.
-- W4: Voltage Cascade (252/253/254V) + PV Surplus Cascade (2/3/4kW → boiler/AC/socket).
+- W4: Voltage Cascade (252/253/254V) + PV Surplus Cascade (2/3/4kW → managed loads).
 - W5: Smart Pre-Peak — weather forecast-driven pre-charging before peaks.
 
 {tariff_rules}
@@ -890,8 +890,9 @@ AI_CONTROLLER_TOOLS = {
     "emergency_stop": "EMERGENCY STOP all force operations — reset everything to general mode immediately",
     "set_dod": "Set depth of discharge = % of battery capacity AVAILABLE for use (params: dod: int 0-95). DOD=95 → battery discharges to ~5% SOC (MAXIMUM discharge). DOD=5 → battery BLOCKED (only 5% usable!). For discharge/sell: ALWAYS set dod=95. For protection: dod=70.",
     "set_export_limit": "Set grid export limit in watts (params: limit: int). 0 = no export",
-    "switch_on": "Turn on managed load (params: entity: 'boiler'|'ac'|'socket2')",
-    "switch_off": "Turn off managed load (params: entity: 'boiler'|'ac'|'socket2')",
+    # {loads}: filled in by _tools_text(); left out when the user has chosen no loads
+    "switch_on": "Turn on managed load (params: entity: {loads})",
+    "switch_off": "Turn off managed load (params: entity: {loads})",
     "no_action": "Do nothing this tick (params: reason: string). Use when current state is optimal",
 }
 
@@ -946,7 +947,7 @@ STRATEGY_AI_INSTRUCTIONS: dict[str, str] = {
         "STRATEGIA: ⚡ Zero Export\n"
         "  Priorytet: ZERO eksportu do sieci. Cała energia w domu + bateria.\n"
         "  set_export_limit(0) — nie pozwól na żaden eksport.\n"
-        "  PV → dom → bateria → obciążenia zarządzane (bojler, klima).\n"
+        "  PV → dom → bateria → obciążenia zarządzane.\n"
         "  NIE używaj force_discharge. NIE sprzedawaj.\n"
         "  SOC limits: min=10%, max=100%."
     ),
@@ -984,13 +985,37 @@ STRATEGY_AI_INSTRUCTIONS: dict[str, str] = {
 }
 
 
+# What the AI is told about a load the user has chosen (role → description)
+_LOAD_DESCRIPTIONS = {"boiler": "Water heater", "ac": "Air conditioning", "socket2": "Smart socket"}
+
+
+def _loads(current_data: dict[str, Any]) -> dict[str, str]:
+    """The user's loads (managed_loads.py), role → entity; empty when none were chosen."""
+    return current_data.get("managed_loads") or {}
+
+
+def _loads_summary(current_data: dict[str, Any]) -> str:
+    return ", ".join(_loads(current_data)) or "none — do not suggest switching any"
+
+
+def _tools_text(current_data: dict[str, Any]) -> str:
+    """The tools the AI may call; switch_on / switch_off only with the loads that exist."""
+    names = "|".join(f"'{role}'" for role in _loads(current_data))
+    return "\n".join(
+        f'  - "{name}": {desc.replace("{loads}", names)}' for name, desc in AI_CONTROLLER_TOOLS.items()
+        if names or "{loads}" not in desc
+    )
+
+
 def build_action_catalog_text(
     action_states: dict[str, Any] | None = None,
+    loads: dict[str, str] | None = None,
 ) -> str:
     """Build a concise action catalog for AI prompts.
 
     One-liner per action: status + id + description.
     Keeps total size small to avoid prompt truncation.
+    Actions of loads the user has not chosen are left out.
     """
     from .autopilot_actions import (
         build_all_actions,
@@ -998,7 +1023,9 @@ def build_action_catalog_text(
         CATEGORY_ORDER,
     )
 
-    actions = build_all_actions()
+    from .managed_loads import action_available
+
+    actions = [a for a in build_all_actions() if action_available(a.id, loads or {})]
     states = action_states or {}
 
     lines: list[str] = []
@@ -1138,17 +1165,25 @@ def build_ai_controller_prompt(
     grid_state = f"IMPORT {abs(raw_grid):.0f}W (pobór z sieci)" if raw_grid > 50 else f"EKSPORT {abs(raw_grid):.0f}W (sprzedaż do sieci)" if raw_grid < -50 else "ZERO (brak przepływu)"
 
     # Tools description
-    tools_desc = "\n".join(
-        f'  - "{name}": {desc}' for name, desc in AI_CONTROLLER_TOOLS.items()
-    )
+    tools_desc = _tools_text(current_data)
 
     # Action catalog
-    action_catalog = build_action_catalog_text(action_states)
+    action_catalog = build_action_catalog_text(action_states, _loads(current_data))
 
     # Device status section (from InverterAgent)
     device_section = ""
     if device_status_text:
         device_section = f"\n{device_status_text}\n"
+
+    # Loads the user has chosen
+    loads = _loads(current_data)
+    entities_text = "\n".join(
+        f'  - "{role}": {_LOAD_DESCRIPTIONS[role]} ({entity})' for role, entity in loads.items()
+    ) or "  none — there is nothing to switch in this installation"
+    surplus_rule = (
+        "PV surplus > 2kW + SOC > 80% → switch_on boiler" if "boiler" in loads
+        else "PV surplus: there is no water heater to switch on in this installation"
+    )
 
     # Tariff key rules
     tariff_rules = render_tariff_key_rules(tariff_ctx, rce_sell, bat_cap_kwh)
@@ -1166,9 +1201,7 @@ Odpowiedz WYŁĄCZNIE poprawnym JSON.
 
 {action_catalog}
 ═══ MANAGED ENTITIES ═══
-  - "boiler": Water heater 3.8kW (switch.bojler_3800)
-  - "ac": Air conditioning (switch.klimatyzacja_socket_1)
-  - "socket2": Smart socket (switch.drugie_gniazdko)
+{entities_text}
 
 ═══ CURRENT STATE ({now.strftime('%Y-%m-%d')} {day_names[weekday]} {now.strftime('%H:%M')}) ═══
   PV Power: {current_data.get('pv_power', 0)} W
@@ -1234,7 +1267,7 @@ Odpowiedz WYŁĄCZNIE poprawnym JSON.
    Exception: RCE < 100 PLN/MWh (essentially free energy).
 3. During expensive zone → set_general (bateria zasila dom) LUB force_discharge (sprzedaż do sieci gdy RCE > cheapest)
 4. Night: ładuj baterię ale SPRAWDŹ sekcję NOCNE ŁADOWANIE — nie ładuj do 100% jeśli jutro dobra pogoda!
-5. PV surplus > 2kW + SOC > 80% → switch_on boiler
+5. {surplus_rule}
 6. AUTO-STOP CHARGE: when SOC >= 95% → call stop_force_charge
 7. AUTO-STOP DISCHARGE: when SOC <= 5% during expensive zone, or SOC <= 20% during other zones → call stop_force_discharge
 8. EMERGENCY: SOC < 5% → call emergency_stop, then force_charge
@@ -1339,7 +1372,7 @@ def build_ai_strategist_prompt(
         )
 
     # Action catalog
-    action_catalog = build_action_catalog_text(action_states)
+    action_catalog = build_action_catalog_text(action_states, _loads(current_data))
 
     # Device status section
     device_section = ""
@@ -1347,9 +1380,7 @@ def build_ai_strategist_prompt(
         device_section = f"\n{device_status_text}\n"
 
     # Tools description
-    tools_desc = "\n".join(
-        f'  - "{name}": {desc}' for name, desc in AI_CONTROLLER_TOOLS.items()
-    )
+    tools_desc = _tools_text(current_data)
 
     # Dynamic tariff sections
     tariff_schedule = render_tariff_schedule_section(tariff_ctx)
@@ -1367,7 +1398,7 @@ This plan will be executed automatically by the InverterAgent. Respond ONLY with
 ═══ SYSTEM ═══
   Battery: {bat_cap_kwh:.1f} kWh, Max charge/discharge: {bat_cap_kwh * 0.5:.1f} kW
   Inverter: hybrid 3-phase
-  Managed Loads: boiler (3.8kW), ac, socket2
+  Managed Loads: {_loads_summary(current_data)}
 {device_section}
 ═══ AVAILABLE TOOLS (low-level) ═══
 {tools_desc}
@@ -1440,7 +1471,7 @@ Net savings: {estimation.get('net_savings', 0):.2f} PLN
    Ładowanie baterii rano = STRATA. PV i tak naładuje ją po 12:00.
 5. Night charge at cheapest rate is allowed ONLY when SOC < 5% (critical).
 6. During expensive zones: ZERO grid import. Battery + PV must cover all load.
-7. Managed loads (boiler, AC) should run ONLY during cheap zones or PV surplus > 2kW.
+7. Managed loads (if any) should run ONLY during cheap zones or PV surplus > 2kW.
 8. AUTO-STOP CHARGE: plan stop_force_charge when SOC reaches 95%.
 9. AUTO-STOP DISCHARGE: plan stop when SOC reaches 5% during expensive zone, or 15% otherwise.
 10. ZONE TRADING:

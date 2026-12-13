@@ -24,6 +24,7 @@ This module is the only automatic owner of the boiler: the voltage / surplus
 cascades and the peak load guard leave it alone, and the old time schedule
 automation stays disabled. Settings "boiler_surplus":
   {enabled, entity, window: [start_h, end_h], min_soc, min_export_w, water_max_c}
+  entity: the user's boiler switch, chosen in the panel (empty = no boiler, W4b idle)
   water_max_c: hot-water limit in °C (None / 0 = off; needs the heating module's probe)
 """
 from __future__ import annotations
@@ -34,7 +35,7 @@ from typing import Any
 
 DEFAULTS: dict[str, Any] = {
     "enabled": True,
-    "entity": "switch.bojler_3800",
+    "entity": "",
     "window": [10, 16],     # local hours [start, end)
     "min_soc": 98.0,        # battery treated as full
     "min_export_w": 3000,   # export needed to switch on (boiler ≈ 3.8 kW)

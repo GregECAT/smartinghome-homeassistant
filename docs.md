@@ -46,10 +46,10 @@
 | Bateria         | Lynx Home U, 10.2 kWh                | LiFePO4, DOD 95%, min SOC 5%                   |
 | Smart Meter     | 3-fazowy, zintegrowany z falownikiem | Pomiar na przyłączu sieciowym                  |
 | Modbus RS485    | FTDI FT232R USB-UART                 | Slave 247, 9600 baud, 8N1                      |
-| Bojler          | 3800 W (faza L1)                     | `switch.bojler_3800`                           |
-| Klimatyzacja    | ~1500 W (faza L2)                    | `switch.klimatyzacja_socket_1`                 |
-| Gniazdko 2      | zmienna (faza L3)                    | `switch.drugie_gniazdko`                       |
-| Czujnik zalania | Zigbee, piwnica                      | Steruje pompą: `switch.pompa_zalania_socket_1` |
+| Bojler          | 3800 W (faza L1)                     | np. `switch.bojler` — wybór w HEMS → W4b       |
+| Klimatyzacja    | ~1500 W (faza L2)                    | np. `switch.klimatyzator` — wybór w HEMS → W4  |
+| Gniazdko 2      | zmienna (faza L3)                    | np. `switch.gniazdko` — wybór w HEMS → W4      |
+| Czujnik zalania | Zigbee, piwnica                      | Steruje pompą, np. `switch.pompa`              |
 
 ### 1.2 Oprogramowanie
 

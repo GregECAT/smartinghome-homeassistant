@@ -31,8 +31,6 @@ from .const import (
     SENSOR_GRID_VOLTAGE_L1,
     SENSOR_RCE_PRICE,
     BINARY_RCE_CHEAPEST,
-    SWITCH_BOILER,
-    SWITCH_AC,
     RCE_PRICE_THRESHOLDS,
     VOLTAGE_THRESHOLD_WARNING,
     VOLTAGE_THRESHOLD_HIGH,
@@ -196,10 +194,10 @@ def _slot_surplus() -> SensorSlot:
     return SensorSlot("pv_surplus", "Nadwyżka", "W", "", "w")
 
 def _slot_boiler() -> SensorSlot:
-    return SensorSlot("boiler", "Bojler", "", SWITCH_BOILER, "")
+    return SensorSlot("boiler", "Bojler", "", "", "")
 
 def _slot_klima() -> SensorSlot:
-    return SensorSlot("ac", "Klima", "", SWITCH_AC, "")
+    return SensorSlot("ac", "Klima", "", "", "")
 
 def _slot_forecast_tomorrow() -> SensorSlot:
     return SensorSlot("forecast_tomorrow", "Prognoza", "kWh", "sensor.energy_production_tomorrow", "kwh")
@@ -528,7 +526,7 @@ def build_all_actions() -> list[AutopilotAction]:
         ),
         AutopilotAction(
             id="surplus_gniazdko",
-            name="Nadwyżka → Gniazdko 2",
+            name="Nadwyżka → Gniazdko",
             icon="🔌",
             description=f">{PV_SURPLUS_TIER3 / 1000:.0f}kW nadwyżki + SOC >{PV_SURPLUS_MIN_SOC_TIER3}% + bojler + klima → Gniazdko ON.",
             category=ActionCategory.W4_SURPLUS,

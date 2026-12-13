@@ -231,6 +231,12 @@ async def async_setup_entry(
     # Create Strategy Controller for autonomous HEMS
     device_id_for_ems = entry.data.get(CONF_DEVICE_ID, "")
     inverter_brand = entry.data.get(CONF_INVERTER_BRAND, INVERTER_BRAND_GOODWE)
+    # Loads that used to be constants in the code → the settings of installations that have them
+    from .managed_loads import async_migrate
+    try:
+        await async_migrate(hass)
+    except Exception as err:  # noqa: BLE001 — retried on the next start
+        _LOGGER.warning("Could not save the loads used so far: %s", err)
     energy_mgr = EnergyManager(hass, device_id_for_ems, inverter_brand=inverter_brand)
     strategy_ctrl = StrategyController(hass, energy_mgr)
     # PRO-only strategies (weather_adaptive, ai_full_autonomy) fall back on FREE —
@@ -241,6 +247,7 @@ async def async_setup_entry(
     strategy_ctrl.set_forecasters(coordinator.pv_forecaster, coordinator.load_forecaster)
     # Connection export limit / OSD priority before anything can write to the inverter
     await strategy_ctrl.refresh_grid_config(force=True)
+    await strategy_ctrl.refresh_loads(force=True)
     grid_only = is_grid_only(entry.data)
     if not grid_only:
         # Without an inverter the controller exists (services reference it)

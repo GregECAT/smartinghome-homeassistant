@@ -9,7 +9,8 @@
 
 The battery covers the house only up to its max discharge power (≈ 3.7 kW on
 bobrek) and only down to the BMS floor. Anything above that in a tariff peak
-is bought at the peak price. Configured devices (settings "peak_load_control"):
+is bought at the peak price. Devices chosen by the user (settings "peak_load_control";
+none = the guard is idle):
 
   mode "block_peak" — deferrable load (e.g. boiler): in a peak it runs only on
                       PV surplus; when the house draws from the battery or the
@@ -32,11 +33,6 @@ IMPORT_TRIGGER_W = 300     # grid import that counts as "the grid covers the hou
 BATTERY_TRIGGER_W = 300    # battery discharge that counts as "not on PV surplus"
 HOLD_S = 60                # condition must last this long before switching
 STEP_S = 60                # one shed step per minute
-
-DEFAULT_DEVICES = [
-    {"entity": "switch.drugie_gniazdko", "name": "Grzejnik", "power_w": 2000, "mode": "shed"},
-    {"entity": "switch.klimatyzacja_socket_1", "name": "Klimatyzator", "power_w": 1200, "mode": "off"},
-]
 
 
 @dataclass
@@ -61,8 +57,7 @@ class LoadGuard:
     def configure(self, cfg: dict[str, Any] | None) -> None:
         cfg = cfg or {}
         self.enabled = bool(cfg.get("enabled", True))
-        devices = cfg.get("devices")
-        self.devices = [d for d in (devices if devices is not None else DEFAULT_DEVICES) if d.get("entity")]
+        self.devices = [d for d in cfg.get("devices") or [] if d.get("entity")]
 
     def _held(self, key: str, active: bool, now: float) -> bool:
         if not active:

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import time
 from datetime import datetime, timedelta
 from typing import Any, TYPE_CHECKING
@@ -25,6 +26,7 @@ from typing import Any, TYPE_CHECKING
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
+from . import managed_loads
 from .pl_holidays import tariff_weekday
 from .boiler_surplus import BoilerInput, BoilerSurplus
 from .voltage_guard import VoltageGuard, VoltageInput
@@ -98,9 +100,6 @@ from .const import (
     SENSOR_ENTSOE_ALLIN_NOW,
     SENSOR_ENTSOE_PRICE_NOW,
     TariffType,
-    SWITCH_BOILER,
-    SWITCH_AC,
-    SWITCH_SOCKET2,
 )
 from .energy_manager import EnergyManager
 from .features import permitted_strategy as _permitted_strategy
@@ -142,10 +141,6 @@ HEMS_CONFLICT_SERVICES = {
     "smartinghome.set_export_limit",
 }
 
-# Switches managed by StrategyController — automations toggling these conflict
-HEMS_MANAGED_SWITCHES = {SWITCH_BOILER, SWITCH_AC, SWITCH_SOCKET2}
-
-
 _ZONE_LABELS = {
     "off_peak": "tania",
     "morning_peak": "przedpołudniowa",
@@ -171,13 +166,14 @@ _ACTIONS_WITHOUT_BATTERY = frozenset({
 })
 
 
-def _build_ai_data(data: dict[str, Any]) -> dict[str, Any]:
+def _build_ai_data(data: dict[str, Any], loads: dict[str, str]) -> dict[str, Any]:
     """Translate coordinator entity-ID keys to simplified prompt keys.
 
     The coordinator uses HA entity IDs (e.g., SENSOR_BATTERY_SOC = 'sensor.battery_state_of_charge')
     but prompt builders expect simplified keys (e.g., 'battery_soc').
     """
     return {
+        "managed_loads": dict(loads),  # only these may be switched (managed_loads.py)
         # Core energy
         "pv_power": _safe_float(data.get(SENSOR_PV_POWER)),
         "load": _safe_float(data.get(SENSOR_LOAD_TOTAL)),
@@ -381,8 +377,7 @@ class StrategyController:
         self._load_forecaster: Any = None
         # W4b boiler on PV surplus
         self._boiler = BoilerSurplus()
-        self._em.boiler_owned_elsewhere = self._boiler.enabled  # before the first W4 cascade tick
-        self._boiler_cfg_ts = 0.0
+        self._loads_cfg_ts = 0.0  # the boiler's settings and the loads of the W4 cascades
         self._boiler_restored = False
         # W4 voltage guard (10-min mean, battery → export limit) + exceedance log
         self._vguard = VoltageGuard()
@@ -761,6 +756,11 @@ class StrategyController:
         if not action:
             return {"success": False, "error": f"Unknown action: {action_id}"}
 
+        if not managed_loads.action_available(action_id, self._em.loads):
+            error = f"⏭️ {action.name}: nie wybrano odbiornika w ustawieniach HEMS"
+            self._log_decision(f"{source}_trigger_{action_id}", error)
+            return {"success": False, "action": action_id, "error": error, "status": "skipped"}
+
         source_labels = {
             "manual": "▶️ Ręczne wyzwolenie",
             "ai": "🧠 AI wyzwolenie",
@@ -779,6 +779,10 @@ class StrategyController:
             tool = cmd.get("tool", "")
             params = cmd.get("params", {})
             try:
+                load = params.get("entity", "") if tool in ("switch_on", "switch_off") else ""
+                if load and not self._resolve_entity(load):
+                    results.append(f"⏭️ {tool}: nie wybrano odbiornika „{load}”")
+                    continue
                 result = await self._execute_command(tool, params)
                 results.append(f"✅ {tool}: {result}")
             except Exception as err:
@@ -817,30 +821,14 @@ class StrategyController:
             await em._set_dod(dod)
             return f"DOD set to {dod}%"
         elif tool == "switch_on":
-            entity = params.get("entity", "")
-            entity_map = {
-                "boiler": SWITCH_BOILER,
-                "ac": SWITCH_AC,
-                "socket2": SWITCH_SOCKET2,
-            }
-            entity_id = entity_map.get(entity, entity)
+            entity_id = self._resolve_entity(params.get("entity", ""))
             if entity_id:
-                await self.hass.services.async_call(
-                    "switch", "turn_on", {"entity_id": entity_id}
-                )
+                await em._switch_on(entity_id)
             return f"Switch ON: {entity_id}"
         elif tool == "switch_off":
-            entity = params.get("entity", "")
-            entity_map = {
-                "boiler": SWITCH_BOILER,
-                "ac": SWITCH_AC,
-                "socket2": SWITCH_SOCKET2,
-            }
-            entity_id = entity_map.get(entity, entity)
+            entity_id = self._resolve_entity(params.get("entity", ""))
             if entity_id:
-                await self.hass.services.async_call(
-                    "switch", "turn_off", {"entity_id": entity_id}
-                )
+                await em._switch_off(entity_id)
             return f"Switch OFF: {entity_id}"
         elif tool == "no_action":
             reason = params.get("reason", "No action needed")
@@ -919,6 +907,7 @@ class StrategyController:
             dict with actions taken, strategy info, decision log.
         """
         await self.refresh_grid_config()
+        await self.refresh_loads()
         if not self._enabled:
             return {"enabled": False, "strategy": self._active_strategy.value}
 
@@ -1193,6 +1182,7 @@ class StrategyController:
             dict with safety actions taken.
         """
         await self.refresh_grid_config()
+        await self.refresh_loads()
         now = datetime.now()
         hour = now.hour
         month = now.month
@@ -1388,6 +1378,8 @@ class StrategyController:
             is_in_preset = action.id in self._active_action_ids or action.always_active
             if not self._has_battery and action.id not in _ACTIONS_WITHOUT_BATTERY:
                 is_in_preset = False
+            if not managed_loads.action_available(action.id, self._em.loads):
+                is_in_preset = False
 
             if not is_in_preset:
                 if action.status != ActionStatus.IDLE:
@@ -1500,17 +1492,9 @@ class StrategyController:
         self, data: dict[str, Any], soc: float, grid: float, max_voltage: float,
     ) -> list[str]:
         """W4b: the boiler heats water only from PV surplus (boiler_surplus.py)."""
-        from .settings_io import read_async, write_async
+        from .settings_io import write_async
 
         boiler = self._boiler
-        if time.time() - self._boiler_cfg_ts > 300:
-            settings = await read_async(self.hass)
-            boiler.configure(settings.get("boiler_surplus"))
-            if not self._boiler_restored:
-                boiler.owned = bool(settings.get("boiler_surplus_owned"))  # survives restarts
-                self._boiler_restored = True
-            self._boiler_cfg_ts = time.time()
-        self._em.boiler_owned_elsewhere = boiler.enabled
         if not boiler.enabled:
             return []
         st = self.hass.states.get(boiler.entity)
@@ -1567,13 +1551,14 @@ class StrategyController:
         guard = self._load_guard
         if time.time() - self._guard_cfg_ts > 300:
             settings = await read_async(self.hass)
-            guard.configure(settings.get("peak_load_control"))
-            if not self._guard_restored:
-                # switched off before a restart → still ours to switch back on
-                for entity in settings.get("peak_load_shed") or []:
-                    guard.shed.setdefault(entity, ("restart", 0.0))
-                self._guard_restored = True
-            self._guard_cfg_ts = time.time()
+            if settings:  # an unreadable file must not drop the devices
+                guard.configure(settings.get("peak_load_control"))
+                if not self._guard_restored:
+                    # switched off before a restart → still ours to switch back on
+                    for entity in settings.get("peak_load_shed") or []:
+                        guard.shed.setdefault(entity, ("restart", 0.0))
+                    self._guard_restored = True
+                self._guard_cfg_ts = time.time()
         if self._boiler.enabled:
             # the boiler has its own owner (W4b) — the guard never switches it
             guard.devices = [d for d in guard.devices if d.get("entity") != self._boiler.entity]
@@ -1751,6 +1736,46 @@ class StrategyController:
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug("Grid config refresh failed: %s", err)
 
+    async def refresh_loads(self, force: bool = False) -> None:
+        """Settings → the user's loads (every 5 min, at once after a change in the panel).
+
+        A load that is no longer ours is switched off if we had switched it on — nobody
+        else would do it.
+        """
+        if not force and time.time() - self._loads_cfg_ts < 300:
+            return
+        from .settings_io import read_async, write_async
+
+        settings = await read_async(self.hass)
+        if not settings:
+            return  # nothing saved yet, or an unreadable file: keep the loads we have
+        self._loads_cfg_ts = time.time()
+        boiler, em = self._boiler, self._em
+        loads = managed_loads.resolve(settings)
+        old_boiler, cascade = boiler.entity, []
+        if self._surplus_cascade_active or self._voltage_cascade_active:
+            cascade = [entity for _role, entity in em._cascade_entities(("boiler", "ac", "socket2"))]
+        boiler.configure(settings.get("boiler_surplus"))
+        if not self._boiler_restored:
+            boiler.owned = bool(settings.get("boiler_surplus_owned"))  # survives restarts
+            self._boiler_restored = True
+        if boiler.owned and old_boiler and old_boiler != boiler.entity:
+            await self._release_load("homeassistant", old_boiler)
+            boiler.owned = False
+            await write_async(self.hass, {"boiler_surplus_owned": False})
+        for entity in cascade:
+            if entity not in loads.values():
+                await self._release_load(entity.split(".")[0], entity)
+        em.loads = loads
+        em.boiler_owned_elsewhere = boiler.enabled
+
+    async def _release_load(self, domain: str, entity_id: str) -> None:
+        _LOGGER.info("Load %s is no longer used — switching it off", entity_id)
+        try:
+            await self.hass.services.async_call(domain, "turn_off", {"entity_id": entity_id})
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Could not switch off %s: %s", entity_id, err)
+
     async def _execute_w4_voltage(
         self, data: dict[str, Any], soc: float, grid: float, pv: float,
         v_l1: float, v_l2: float, v_l3: float,
@@ -1772,7 +1797,7 @@ class StrategyController:
         if self._voltage_cascade_active or self._em._voltage_cascade_active:
             self._voltage_cascade_active = False
             self._em._voltage_cascade_active = False
-            await self._em._switch_off(SWITCH_AC)
+            await self._em._cascade_off("ac")
 
         inp = VoltageInput(
             v=(v_l1, v_l2, v_l3),
@@ -1845,26 +1870,29 @@ class StrategyController:
         max_v = max(v_l1, v_l2, v_l3)
 
         if max_v > VOLTAGE_THRESHOLD_CRITICAL:
-            if await self._throttled_action("v_cascade_t3"):
+            loads = self._cascade_loads("ac", extra="ładowanie" if self._has_battery else "")
+            if loads and await self._throttled_action("v_cascade_t3"):
                 await self._em.check_voltage_protection(v_l1, v_l2, v_l3, soc)
                 self._voltage_cascade_active = True
-                msg = f"W4: ⚡ Napięcie krytyczne {max_v:.0f}V — kaskada T3 ({self._cascade_loads('AC+ładowanie' if self._has_battery else 'AC')})"
+                msg = f"W4: ⚡ Napięcie krytyczne {max_v:.0f}V — kaskada T3 ({loads})"
                 actions.append(msg)
                 self._log_cascade("voltage", "voltage_t3", msg)
 
         elif max_v > VOLTAGE_THRESHOLD_HIGH:
-            if await self._throttled_action("v_cascade_t2"):
+            loads = self._cascade_loads("ac")
+            if loads and await self._throttled_action("v_cascade_t2"):
                 await self._em.check_voltage_protection(v_l1, v_l2, v_l3, soc)
                 self._voltage_cascade_active = True
-                msg = f"W4: ⚡ Napięcie wysokie {max_v:.0f}V — kaskada T2 ({self._cascade_loads('AC')})"
+                msg = f"W4: ⚡ Napięcie wysokie {max_v:.0f}V — kaskada T2 ({loads})"
                 actions.append(msg)
                 self._log_cascade("voltage", "voltage_t2", msg)
 
         elif max_v > VOLTAGE_THRESHOLD_WARNING:
-            if await self._throttled_action("v_cascade_t1"):
+            loads = self._cascade_loads()
+            if loads and await self._throttled_action("v_cascade_t1"):
                 await self._em.check_voltage_protection(v_l1, v_l2, v_l3, soc)
                 self._voltage_cascade_active = True
-                msg = f"W4: ⚡ Napięcie podwyższone {max_v:.0f}V — kaskada T1 ({self._cascade_loads('')})"
+                msg = f"W4: ⚡ Napięcie podwyższone {max_v:.0f}V — kaskada T1 ({loads})"
                 actions.append(msg)
                 self._log_cascade("voltage", "voltage_t1", msg)
 
@@ -1914,32 +1942,35 @@ class StrategyController:
             return actions
 
         if surplus > PV_SURPLUS_TIER3 and soc >= PV_SURPLUS_MIN_SOC_TIER3:
-            if await self._throttled_action("surplus_t3"):
+            loads = self._cascade_loads("ac", "socket2")
+            if loads and await self._throttled_action("surplus_t3"):
                 await self._em.check_pv_surplus(surplus, soc)
                 if not self._surplus_cascade_active:
                     self._cascade_on_ts = now
                 self._surplus_cascade_active = True
-                msg = f"W4: ☀️ Nadwyżka {surplus:.0f}W — T3: {self._cascade_loads('AC+gniazdko')}"
+                msg = f"W4: ☀️ Nadwyżka {surplus:.0f}W — T3: {loads}"
                 actions.append(msg)
                 self._log_cascade("surplus", "surplus_t3", msg)
 
         elif surplus > PV_SURPLUS_TIER2 and soc >= PV_SURPLUS_MIN_SOC_TIER2:
-            if await self._throttled_action("surplus_t2"):
+            loads = self._cascade_loads("ac")
+            if loads and await self._throttled_action("surplus_t2"):
                 await self._em.check_pv_surplus(surplus, soc)
                 if not self._surplus_cascade_active:
                     self._cascade_on_ts = now
                 self._surplus_cascade_active = True
-                msg = f"W4: ☀️ Nadwyżka {surplus:.0f}W — T2: {self._cascade_loads('AC')}"
+                msg = f"W4: ☀️ Nadwyżka {surplus:.0f}W — T2: {loads}"
                 actions.append(msg)
                 self._log_cascade("surplus", "surplus_t2", msg)
 
         elif surplus > PV_SURPLUS_TIER1 and soc >= PV_SURPLUS_MIN_SOC_TIER1:
-            if await self._throttled_action("surplus_t1"):
+            loads = self._cascade_loads()
+            if loads and await self._throttled_action("surplus_t1"):
                 await self._em.check_pv_surplus(surplus, soc)
                 if not self._surplus_cascade_active:
                     self._cascade_on_ts = now
                 self._surplus_cascade_active = True
-                msg = f"W4: ☀️ Nadwyżka {surplus:.0f}W — T1: {self._cascade_loads('')}"
+                msg = f"W4: ☀️ Nadwyżka {surplus:.0f}W — T1: {loads}"
                 actions.append(msg)
                 self._log_cascade("surplus", "surplus_t1", msg)
 
@@ -3006,7 +3037,7 @@ class StrategyController:
             energy_history = await self._fetch_energy_history()
 
             # ALWAYS compute fresh estimation for the Strategist
-            ai_data = _build_ai_data(data)
+            ai_data = _build_ai_data(data, self._em.loads)
             ai_data["daily_balance"] = self._daily_balance
             ai_data["rce_yesterday"] = self._rce_yesterday
             ai_data["energy_history_3d"] = energy_history
@@ -3109,7 +3140,7 @@ class StrategyController:
                 from .autopilot_engine import build_ai_controller_prompt
 
                 device_status_text = self._inverter_agent.format_status_for_prompt()
-                ai_data = _build_ai_data(data)
+                ai_data = _build_ai_data(data, self._em.loads)
                 ai_data["daily_balance"] = self._daily_balance
                 ai_data["rce_yesterday"] = self._rce_yesterday
                 action_states = self._get_action_states_for_ai()
@@ -3282,28 +3313,26 @@ class StrategyController:
 
         return None
 
-    @staticmethod
-    def _resolve_entity(name: str) -> str | None:
-        """Map friendly AI entity name to HA entity_id."""
-        _MAP = {
-            "boiler": SWITCH_BOILER,
-            "bojler": SWITCH_BOILER,
-            "ac": SWITCH_AC,
-            "klimatyzacja": SWITCH_AC,
-            "socket2": SWITCH_SOCKET2,
-            "gniazdko": SWITCH_SOCKET2,
-        }
-        return _MAP.get(name.lower().strip())
+    def _resolve_entity(self, name: str) -> str | None:
+        """Map friendly AI entity name to HA entity_id (None = the user has no such load)."""
+        return managed_loads.find(self._em.loads, name)
 
     # ------------------------------------------------------------------
     #  Helpers
     # ------------------------------------------------------------------
 
-    def _cascade_loads(self, others: str) -> str:
-        """Loads a W4 cascade tier switches — the boiler only when W4b doesn't own it."""
-        if self._boiler.enabled:
-            return others or "bojler steruje W4b"
-        return "bojler" + ("+" + others if others else "")
+    def _cascade_loads(self, *roles: str, extra: str = "") -> str:
+        """What a W4 cascade tier switches, in words; "" = nothing, the tier is skipped.
+
+        The boiler belongs to every tier, but only when W4b doesn't own it.
+        """
+        loads = self._em.loads
+        names = [managed_loads.LABELS[role] for role in roles if role in loads] + ([extra] if extra else [])
+        if "boiler" in loads and not self._boiler.enabled:
+            names.insert(0, managed_loads.LABELS["boiler"])
+        if not names and self._boiler.enabled and ("ac" in loads or "socket2" in loads):
+            return "bojler steruje W4b"
+        return "+".join(names)
 
     def _log_cascade(self, cascade: str, action: str, msg: str) -> None:
         """Log a cascade step only when its tier changes (or every 15 min) — not every tick."""
@@ -3597,11 +3626,10 @@ class StrategyController:
                 for svc in HEMS_CONFLICT_SERVICES:
                     if svc in config:
                         return True
-            # Check for managed switch entity IDs
-            for sw in HEMS_MANAGED_SWITCHES:
-                if sw in config:
-                    return True
-            return False
+            # Switches the Autopilot manages — the whole entity ID, not the beginning of another
+            return any(
+                re.search(rf"(?<!\w){re.escape(entity)}(?!\w)", config) for entity in self._em.loads.values()
+            )
 
         if isinstance(config, list):
             return any(self._config_has_conflict(item) for item in config)

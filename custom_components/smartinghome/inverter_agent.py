@@ -33,6 +33,7 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant
 
+from . import managed_loads
 from .const import (
     DEFAULT_DOD_ON_GRID,
     INVERTER_BRAND_GOODWE,
@@ -41,9 +42,6 @@ from .const import (
     INVERTER_BRAND_SOFAR,
     NUMBER_DOD_ON_GRID,
     SELECT_WORK_MODE,
-    SWITCH_BOILER,
-    SWITCH_AC,
-    SWITCH_SOCKET2,
     SENSOR_BATTERY_SOC,
 )
 from .energy_manager import EnergyManager
@@ -93,24 +91,6 @@ class ExecutionResult:
     previous_state: str = ""
     new_state: str = ""
     reason: str = ""  # why skipped
-
-
-# Friendly name → HA entity_id mapping for managed switches
-_SWITCH_MAP: dict[str, str] = {
-    "boiler": SWITCH_BOILER,
-    "bojler": SWITCH_BOILER,
-    "ac": SWITCH_AC,
-    "klimatyzacja": SWITCH_AC,
-    "socket2": SWITCH_SOCKET2,
-    "gniazdko": SWITCH_SOCKET2,
-}
-
-# Friendly label for switches
-_SWITCH_LABELS: dict[str, str] = {
-    SWITCH_BOILER: "boiler",
-    SWITCH_AC: "ac",
-    SWITCH_SOCKET2: "socket2",
-}
 
 
 class InverterAgent:
@@ -307,7 +287,7 @@ class InverterAgent:
 
         # Switch states
         switches = {}
-        for entity_id, label in _SWITCH_LABELS.items():
+        for label, entity_id in self._em.loads.items():
             sw_state = states.get(entity_id)
             switches[label] = sw_state.state if sw_state else "unknown"
 
@@ -538,12 +518,12 @@ class InverterAgent:
 
     async def _exec_switch(self, desired: str, friendly_name: str) -> ExecutionResult:
         """Toggle switch — skip if already in desired state."""
-        entity_id = _SWITCH_MAP.get(friendly_name.lower().strip())
+        entity_id = managed_loads.find(self._em.loads, friendly_name)
         if not entity_id:
             return ExecutionResult(
                 tool=f"switch_{desired}",
                 skipped=True,
-                reason=f"unknown entity: {friendly_name}",
+                reason=f"no such load chosen in the settings: {friendly_name}",
             )
 
         # Check current state
@@ -708,7 +688,7 @@ class InverterAgent:
         sw_lines = "\n".join(
             f"    - {name}: {'✅ ON' if state == 'on' else '⬜ OFF' if state == 'off' else '❓ ' + state}"
             for name, state in switches.items()
-        )
+        ) or "    - none (the user has chosen no loads)"
 
         # Last command info
         last_cmds = []

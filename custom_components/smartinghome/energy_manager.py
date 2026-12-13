@@ -44,9 +44,6 @@ from .const import (
     SOC_CHECK_12_THRESHOLD,
     SOC_NIGHT_CHARGE_TARGET,
     NIGHT_ARBITRAGE_MIN_FORECAST,
-    SWITCH_BOILER,
-    SWITCH_AC,
-    SWITCH_SOCKET2,
     SELECT_WORK_MODE,
     NUMBER_DOD_ON_GRID,
     NUMBER_EXPORT_LIMIT,
@@ -543,43 +540,30 @@ class EnergyManager:
             # Tier 3: > 254V → Restore battery charging
             if self.has_battery:
                 await self._enable_charging()
-            await self._cascade_boiler(True)
-            await self._switch_on(SWITCH_AC)
+            actions["actions"] = await self._cascade_on("boiler", "ac")
             self._voltage_cascade_active = True
             actions["cascade_active"] = True
-            actions["actions"] = ["boiler_on", "ac_on"]
             if self.has_battery:
                 actions["actions"].append("battery_charging_restored")
-            _LOGGER.warning(
-                "Voltage cascade T3: %.1fV — All loads ON + charging restored",
-                max_voltage,
-            )
+            _LOGGER.warning("Voltage cascade T3: %.1fV — %s", max_voltage, actions["actions"])
 
         elif max_voltage > VOLTAGE_THRESHOLD_HIGH:
             # Tier 2: > 253V → Boiler + AC
-            await self._cascade_boiler(True)
-            await self._switch_on(SWITCH_AC)
+            actions["actions"] = await self._cascade_on("boiler", "ac")
             self._voltage_cascade_active = True
             actions["cascade_active"] = True
-            actions["actions"] = ["boiler_on", "ac_on"]
-            _LOGGER.warning(
-                "Voltage cascade T2: %.1fV — AC ON%s", max_voltage, "" if self.boiler_owned_elsewhere else " + Boiler ON"
-            )
+            _LOGGER.warning("Voltage cascade T2: %.1fV — %s", max_voltage, actions["actions"])
 
         elif max_voltage > VOLTAGE_THRESHOLD_WARNING:
             # Tier 1: > 252V → Boiler only
-            await self._cascade_boiler(True)
+            actions["actions"] = await self._cascade_on("boiler")
             self._voltage_cascade_active = True
             actions["cascade_active"] = True
-            actions["actions"] = ["boiler_on"]
-            _LOGGER.warning(
-                "Voltage cascade T1: %.1fV — Boiler ON%s", max_voltage, " (via W4b)" if self.boiler_owned_elsewhere else ""
-            )
+            _LOGGER.warning("Voltage cascade T1: %.1fV — %s", max_voltage, actions["actions"])
 
         elif max_voltage < VOLTAGE_THRESHOLD_RECOVERY and self._voltage_cascade_active:
             # Recovery: < 248V for 5 min
-            await self._cascade_boiler(False)
-            await self._switch_off(SWITCH_AC)
+            await self._cascade_off("boiler", "ac")
             self._voltage_cascade_active = False
             actions["actions"] = ["cascade_recovered"]
             _LOGGER.info(
@@ -608,9 +592,7 @@ class EnergyManager:
         # Emergency — SOC too low
         if soc < 50:
             if self._surplus_cascade_active:
-                await self._cascade_boiler(False)
-                await self._switch_off(SWITCH_AC)
-                await self._switch_off(SWITCH_SOCKET2)
+                await self._cascade_off("boiler", "ac", "socket2")
                 self._surplus_cascade_active = False
                 actions["actions"] = ["emergency_all_off"]
             return actions
@@ -618,36 +600,28 @@ class EnergyManager:
         # Not enough surplus — turn off
         if surplus_power < PV_SURPLUS_OFF:
             if self._surplus_cascade_active:
-                await self._cascade_boiler(False)
-                await self._switch_off(SWITCH_AC)
-                await self._switch_off(SWITCH_SOCKET2)
+                await self._cascade_off("boiler", "ac", "socket2")
                 self._surplus_cascade_active = False
                 actions["actions"] = ["surplus_low_all_off"]
             return actions
 
         # Tier 3: > 4kW surplus + SOC > 90%
         if surplus_power > PV_SURPLUS_TIER3 and soc >= PV_SURPLUS_MIN_SOC_TIER3:
-            await self._cascade_boiler(True)
-            await self._switch_on(SWITCH_AC)
-            await self._switch_on(SWITCH_SOCKET2)
+            actions["actions"] = await self._cascade_on("boiler", "ac", "socket2")
             self._surplus_cascade_active = True
             actions["cascade_active"] = True
-            actions["actions"] = ["boiler_on", "ac_on", "socket2_on"]
 
         # Tier 2: > 3kW surplus + SOC > 85%
         elif surplus_power > PV_SURPLUS_TIER2 and soc >= PV_SURPLUS_MIN_SOC_TIER2:
-            await self._cascade_boiler(True)
-            await self._switch_on(SWITCH_AC)
+            actions["actions"] = await self._cascade_on("boiler", "ac")
             self._surplus_cascade_active = True
             actions["cascade_active"] = True
-            actions["actions"] = ["boiler_on", "ac_on"]
 
         # Tier 1: > 2kW surplus + SOC > 80%
         elif surplus_power > PV_SURPLUS_TIER1 and soc >= PV_SURPLUS_MIN_SOC_TIER1:
-            await self._cascade_boiler(True)
+            actions["actions"] = await self._cascade_on("boiler")
             self._surplus_cascade_active = True
             actions["cascade_active"] = True
-            actions["actions"] = ["boiler_on"]
 
         return actions
 
@@ -1266,30 +1240,42 @@ class EnergyManager:
             },
         )
 
+    # Loads chosen by the user: role → entity (managed_loads.py), kept up to date by the
+    # strategy controller. A role that is not there is never switched.
+    loads: dict[str, str] = {}
     # The boiler has its own owner (boiler_surplus.py) when that is enabled;
     # the voltage / PV-surplus cascades then switch only the other loads.
     boiler_owned_elsewhere: bool = False
 
-    async def _cascade_boiler(self, on: bool) -> None:
-        if self.boiler_owned_elsewhere:
-            return
-        if on:
-            await self._switch_on(SWITCH_BOILER)
-        else:
-            await self._switch_off(SWITCH_BOILER)
+    def _cascade_entities(self, roles: tuple[str, ...]) -> list[tuple[str, str]]:
+        return [
+            (role, self.loads[role]) for role in roles
+            if role in self.loads and not (role == "boiler" and self.boiler_owned_elsewhere)
+        ]
+
+    async def _cascade_on(self, *roles: str) -> list[str]:
+        """Switch on the chosen loads of a cascade tier → what was switched ("ac_on", …)."""
+        chosen = self._cascade_entities(roles)
+        for _role, entity_id in chosen:
+            await self._switch_on(entity_id)
+        return [f"{role}_on" for role, _entity_id in chosen]
+
+    async def _cascade_off(self, *roles: str) -> None:
+        for _role, entity_id in self._cascade_entities(roles):
+            await self._switch_off(entity_id)
 
     async def _switch_on(self, entity_id: str) -> None:
-        """Turn on a switch."""
+        """Turn on a switch (or an input_boolean — the service of the entity's own domain)."""
         await self.hass.services.async_call(
-            "switch",
+            entity_id.split(".")[0],
             "turn_on",
             {"entity_id": entity_id},
         )
 
     async def _switch_off(self, entity_id: str) -> None:
-        """Turn off a switch."""
+        """Turn off a switch (or an input_boolean)."""
         await self.hass.services.async_call(
-            "switch",
+            entity_id.split(".")[0],
             "turn_off",
             {"entity_id": entity_id},
         )

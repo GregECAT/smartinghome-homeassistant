@@ -20,10 +20,10 @@
     sequence: - action: switch.turn_on
     data: {}
     target:
-    entity_id: switch.bojler_3800 - action: notify.mobile_app_iphone_henryk
+    entity_id: switch.bojler - action: notify.mobile_app_telefon_1
     data:
     title: "🔥 Boiler WŁĄCZONY"
-    message: "Boiler uruchomiony o {{ now().strftime('%H:%M') }}" - action: notify.mobile_app_iphone_grzegorz
+    message: "Boiler uruchomiony o {{ now().strftime('%H:%M') }}" - action: notify.mobile_app_telefon_2
     data:
     title: "🔥 Boiler WŁĄCZONY"
     message: "Boiler uruchomiony o {{ now().strftime('%H:%M') }}" - conditions: - condition: template
@@ -31,10 +31,10 @@
     sequence: - action: switch.turn_off
     data: {}
     target:
-    entity_id: switch.bojler_3800 - action: notify.mobile_app_iphone_henryk
+    entity_id: switch.bojler - action: notify.mobile_app_telefon_1
     data:
     title: "💧 Boiler WYŁĄCZONY"
-    message: "Boiler wyłączony o {{ now().strftime('%H:%M') }}" - action: notify.mobile_app_iphone_grzegorz
+    message: "Boiler wyłączony o {{ now().strftime('%H:%M') }}" - action: notify.mobile_app_telefon_2
     data:
     title: "💧 Boiler WYŁĄCZONY"
     message: "Boiler wyłączony o {{ now().strftime('%H:%M') }}"
@@ -55,10 +55,10 @@
     actions:
   - choose: - conditions: "{{ trigger.id == 'woda_wykryta' }}"
     sequence: - target:
-    entity_id: switch.pompa_zalania_socket_1
+    entity_id: switch.pompa
     action: switch.turn_on - conditions: "{{ trigger.id == 'sucho' }}"
     sequence: - delay: '00:01:00' - target:
-    entity_id: switch.pompa_zalania_socket_1
+    entity_id: switch.pompa
     action: switch.turn_off
     mode: single
 
@@ -132,11 +132,11 @@
     device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "0"
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "🛡️ Grid Guard: STOP ladowania!"
     message: "Import: {{ states('sensor.meter_active_power_total') }}W | PV: {{ states('sensor.pv_power') }}W | SOC: {{ states('sensor.battery_state_of_charge') }}%"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "🛡️ Grid Guard: STOP ladowania!"
     message: "Import: {{ states('sensor.meter_active_power_total') }}W | SOC: {{ states('sensor.battery_state_of_charge') }}%"
@@ -176,11 +176,11 @@
     device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "☀️🔋 PV Surplus → laduje baterie"
     message: "Eksport: {{ states('sensor.meter_active_power_total') | float | abs | round(0) }}W | SOC: {{ states('sensor.battery_state_of_charge') }}%"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "☀️🔋 PV Surplus → laduje baterie"
     message: "Eksport: {{ states('sensor.meter_active_power_total') | float | abs | round(0) }}W | SOC: {{ states('sensor.battery_state_of_charge') }}%"
@@ -216,10 +216,10 @@
     data:
     device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
-    value: "18.5" - action: notify.mobile_app_iphone_henryk
+    value: "18.5" - action: notify.mobile_app_telefon_1
     data:
     title: "⚡🔋 G13 7:00: RCE niska → ARBITRAZ"
-    message: "RCE: {{ states('sensor.rce_sell_price') }} zl | SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_iphone_grzegorz
+    message: "RCE: {{ states('sensor.rce_sell_price') }} zl | SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_telefon_2
     data:
     title: "⚡🔋 G13 7:00: RCE niska → ARBITRAZ"
     message: "RCE: {{ states('sensor.rce_sell_price') }} zl | SOC: {{ states('sensor.battery_state_of_charge') }}%"
@@ -227,10 +227,10 @@
     data:
     device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
-    value: "0" - action: notify.mobile_app_iphone_henryk
+    value: "0" - action: notify.mobile_app_telefon_1
     data:
     title: "☀️ G13: Sprzedaz (0.91 zl)"
-    message: "RCE: {{ states('sensor.rce_sell_price') }} zl | SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_iphone_grzegorz
+    message: "RCE: {{ states('sensor.rce_sell_price') }} zl | SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_telefon_2
     data:
     title: "☀️ G13: Sprzedaz (0.91 zl)"
     message: "RCE: {{ states('sensor.rce_sell_price') }} zl | SOC: {{ states('sensor.battery_state_of_charge') }}%"
@@ -262,11 +262,11 @@
     entity_id: select.goodwe_tryb_pracy_falownika
     data:
     option: "general"
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "🔋 G13: Ladowanie (0.63 zl)"
     message: "RCE: {{ states('sensor.rce_sell_price') }} zl | SOC: {{ states('sensor.battery_state_of_charge') }}%"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "🔋 G13: Ladowanie (0.63 zl)"
     message: "RCE: {{ states('sensor.rce_sell_price') }} zl | SOC: {{ states('sensor.battery_state_of_charge') }}%"
@@ -281,11 +281,11 @@
   - condition: time
     weekday: [mon, tue, wed, thu, fri]
     actions:
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "💰 SZCZYT G13 (1.50 zl) + RCE {{ states('sensor.rce_sell_price') }} zl"
     message: "SOC: {{ states('sensor.battery_state_of_charge') }}%"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "💰 SZCZYT G13 (1.50 zl) + RCE {{ states('sensor.rce_sell_price') }} zl"
     message: "SOC: {{ states('sensor.battery_state_of_charge') }}%"
@@ -317,11 +317,11 @@
     entity_id: select.goodwe_tryb_pracy_falownika
     data:
     option: "general"
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "🏖️ Weekend — off-peak"
     message: "RCE: {{ states('sensor.rce_sell_price') }} zl"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "🏖️ Weekend — off-peak"
     message: "RCE: {{ states('sensor.rce_sell_price') }} zl"
@@ -347,11 +347,11 @@
     device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "🟢 RCE: NAJTANSZE OKNO — laduje"
     message: "RCE: {{ states('sensor.rce_sell_price') }} zl | SOC: {{ states('sensor.battery_state_of_charge') }}%"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "🟢 RCE: NAJTANSZE OKNO — laduje"
     message: "RCE: {{ states('sensor.rce_sell_price') }} zl | SOC: {{ states('sensor.battery_state_of_charge') }}%"
@@ -388,11 +388,11 @@
     entity_id: binary_sensor.rce_pse_drogie_okno_aktywne
     to: "on"
     actions:
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "🔴 RCE: NAJDROZSZE OKNO!"
     message: "RCE: {{ states('sensor.rce_sell_price') }} zl | SOC: {{ states('sensor.battery_state_of_charge') }}%"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "🔴 RCE: NAJDROZSZE OKNO!"
     message: "RCE: {{ states('sensor.rce_sell_price') }} zl | SOC: {{ states('sensor.battery_state_of_charge') }}%"
@@ -421,11 +421,11 @@
     device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "📉 RCE niska ({{ states('sensor.rce_sell_price') }} zl) → laduje"
     message: "Trend: {{ states('sensor.rce_price_trend') }}"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "📉 RCE niska ({{ states('sensor.rce_sell_price') }} zl) → laduje"
     message: "Trend: {{ states('sensor.rce_price_trend') }}"
@@ -455,11 +455,11 @@
     device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "0"
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "📈 RCE wzrosla ({{ states('sensor.rce_sell_price') }} zl) → sprzedaje"
     message: "Trend: {{ states('sensor.rce_price_trend') }}"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "📈 RCE wzrosla ({{ states('sensor.rce_sell_price') }} zl) → sprzedaje"
     message: "Trend: {{ states('sensor.rce_price_trend') }}"
@@ -480,11 +480,11 @@
     entity_id: sensor.battery_state_of_charge
     above: 40
     actions:
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "💰💰 RCE PEAK + G13 SZCZYT!"
     message: "RCE: {{ states('sensor.rce_sell_price') }} zl | SOC: {{ states('sensor.battery_state_of_charge') }}%"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "💰💰 RCE PEAK + G13 SZCZYT!"
     message: "RCE: {{ states('sensor.rce_sell_price') }} zl | SOC: {{ states('sensor.battery_state_of_charge') }}%"
@@ -512,12 +512,12 @@
     value: "18.5"
   - action: switch.turn_on
     target:
-    entity_id: switch.bojler_3800
-  - action: notify.mobile_app_iphone_henryk
+    entity_id: switch.bojler
+  - action: notify.mobile_app_telefon_1
     data:
     title: "{{ '🤑 RCE UJEMNA!' if states('sensor.rce_pse_cena') | float(0) < 0 else '⚡ RCE ultra-niska!' }} ({{ states('sensor.rce_pse_cena') }} PLN/MWh)"
     message: "Laduje baterie + bojler ON | SOC: {{ states('sensor.battery_state_of_charge') }}%"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "{{ '🤑 RCE UJEMNA!' if states('sensor.rce_pse_cena') | float(0) < 0 else '⚡ RCE ultra-niska!' }} ({{ states('sensor.rce_pse_cena') }} PLN/MWh)"
     message: "Laduje baterie + bojler ON | SOC: {{ states('sensor.battery_state_of_charge') }}%"
@@ -543,10 +543,10 @@
     {% set h = now().hour %}
     {% set m = now().month %}
     {{ (h >= 7 and h < 13) or (m in [1,2,3,10,11,12] and h >= 16 and h < 21) or (m in [4,5,6,7,8,9] and h >= 19 and h < 22) }}
-    sequence: - action: notify.mobile_app_iphone_henryk
+    sequence: - action: notify.mobile_app_telefon_1
     data:
     title: "🔋⚠️ SOC {{ states('sensor.battery_state_of_charge') }}% — DROGA TARYFA!"
-    message: "NIE laduje z sieci. PV: {{ states('sensor.pv_power') }}W | Dom: {{ states('sensor.load') }}W" - action: notify.mobile_app_iphone_grzegorz
+    message: "NIE laduje z sieci. PV: {{ states('sensor.pv_power') }}W | Dom: {{ states('sensor.load') }}W" - action: notify.mobile_app_telefon_2
     data:
     title: "🔋⚠️ SOC {{ states('sensor.battery_state_of_charge') }}% — DROGA TARYFA!"
     message: "NIE laduje z sieci. Tylko PV surplus."
@@ -554,10 +554,10 @@
     data:
     device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
-    value: "18.5" - action: notify.mobile_app_iphone_henryk
+    value: "18.5" - action: notify.mobile_app_telefon_1
     data:
     title: "🔋 Ochrona SOC — laduje (tania taryfa)"
-    message: "SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_iphone_grzegorz
+    message: "SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_telefon_2
     data:
     title: "🔋 Ochrona SOC — laduje (tania taryfa)"
     message: "SOC: {{ states('sensor.battery_state_of_charge') }}%"
@@ -580,11 +580,11 @@
     device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "🚨🔋 EMERGENCY: SOC {{ states('sensor.battery_state_of_charge') }}%!"
     message: "Laduje awaryjnie niezaleznie od taryfy."
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "🚨🔋 EMERGENCY: SOC {{ states('sensor.battery_state_of_charge') }}%!"
     message: "Laduje awaryjnie."
@@ -602,10 +602,10 @@
     data:
     device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
-    value: "0" - action: notify.mobile_app_iphone_henryk
+    value: "0" - action: notify.mobile_app_telefon_1
     data:
     title: "🔋 Emergency STOP — SOC {{ states('sensor.battery_state_of_charge') }}%"
-    message: "Drogi szczyt — wracam do PV-only." - action: notify.mobile_app_iphone_grzegorz
+    message: "Drogi szczyt — wracam do PV-only." - action: notify.mobile_app_telefon_2
     data:
     title: "🔋 Emergency STOP — SOC {{ states('sensor.battery_state_of_charge') }}%"
     message: "PV-only charge."
@@ -632,17 +632,17 @@
     data:
     device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
-    value: "18.5" - action: notify.mobile_app_iphone_henryk
+    value: "18.5" - action: notify.mobile_app_telefon_1
     data:
     title: "⚠️🔋 SOC {{ states('sensor.battery_state_of_charge') }}% — laduje z PV"
-    message: "Nadwyzka PV: {{ states('sensor.meter_active_power_total') }}W. Guard czuwa!" - action: notify.mobile_app_iphone_grzegorz
+    message: "Nadwyzka PV: {{ states('sensor.meter_active_power_total') }}W. Guard czuwa!" - action: notify.mobile_app_telefon_2
     data:
     title: "⚠️🔋 SOC {{ states('sensor.battery_state_of_charge') }}% — laduje z PV"
     message: "Guard czuwa!"
-    default: - action: notify.mobile_app_iphone_henryk
+    default: - action: notify.mobile_app_telefon_1
     data:
     title: "⚠️🔋 SOC {{ states('sensor.battery_state_of_charge') }}% — brak nadwyzki PV!"
-    message: "NIE laduje z sieci. PV: {{ states('sensor.pv_power') }}W" - action: notify.mobile_app_iphone_grzegorz
+    message: "NIE laduje z sieci. PV: {{ states('sensor.pv_power') }}W" - action: notify.mobile_app_telefon_2
     data:
     title: "⚠️🔋 SOC {{ states('sensor.battery_state_of_charge') }}% — brak nadwyzki!"
     message: "Czekam na PV surplus."
@@ -669,17 +669,17 @@
     data:
     device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
-    value: "18.5" - action: notify.mobile_app_iphone_henryk
+    value: "18.5" - action: notify.mobile_app_telefon_1
     data:
     title: "⚠️ SOC {{ states('sensor.battery_state_of_charge') }}% — laduje z PV"
-    message: "Za godzine off-peak. Guard czuwa!" - action: notify.mobile_app_iphone_grzegorz
+    message: "Za godzine off-peak. Guard czuwa!" - action: notify.mobile_app_telefon_2
     data:
     title: "⚠️ SOC {{ states('sensor.battery_state_of_charge') }}% — laduje z PV"
     message: "Guard czuwa!"
-    default: - action: notify.mobile_app_iphone_henryk
+    default: - action: notify.mobile_app_telefon_1
     data:
     title: "⚠️ SOC {{ states('sensor.battery_state_of_charge') }}% — czekam na 13:00"
-    message: "Off-peak za godzine (0.63 zl)." - action: notify.mobile_app_iphone_grzegorz
+    message: "Off-peak za godzine (0.63 zl)." - action: notify.mobile_app_telefon_2
     data:
     title: "⚠️ SOC {{ states('sensor.battery_state_of_charge') }}% — czekam na 13:00"
     message: "Off-peak za godzine."
@@ -717,11 +717,11 @@
     entity_id: select.goodwe_tryb_pracy_falownika
     data:
     option: "eco_charge"
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "🌙 Nocny arbitraz (0.63 → 1.50 zl)"
     message: "Prognoza: {{ states('sensor.pv_forecast_tomorrow_total') }} kWh | SOC: {{ states('sensor.battery_state_of_charge') }}%"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "🌙 Nocny arbitraz (0.63 → 1.50 zl)"
     message: "SOC: {{ states('sensor.battery_state_of_charge') }}%"
@@ -796,11 +796,11 @@
     device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "🧭 PSE Kompas: GRID STRESS — ogranicz eksport!"
     message: "PSE zaleca ograniczenie uzytkowania ({{ now().strftime('%H:%M') }}). Eksport=0, priorytet bateria. SOC: {{ states('sensor.battery_state_of_charge') }}%"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "🧭 PSE Kompas: GRID STRESS"
     message: "Eksport=0 | SOC: {{ states('sensor.battery_state_of_charge') }}%"
@@ -836,11 +836,11 @@
     device_id: ID_TWOJEGO_FALOWNIKA
     parameter: grid_export_limit
     value: "16000"
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "🧭✅ PSE Kompas: normalne uzytkowanie → eksport ON"
     message: "Grid stress zakonczony. Eksport przywrocony do 16kW. SOC: {{ states('sensor.battery_state_of_charge') }}%"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "🧭✅ Kompas: eksport ON"
     message: "SOC: {{ states('sensor.battery_state_of_charge') }}%"
@@ -879,10 +879,10 @@
     {{ avg_tomorrow > 400 and pv_forecast < 12 and jutro_vs_dzis > 10 }}
     sequence: - action: input_boolean.turn_on
     target:
-    entity_id: input_boolean.hems_night_arbitrage_approved - action: notify.mobile_app_iphone_henryk
+    entity_id: input_boolean.hems_night_arbitrage_approved - action: notify.mobile_app_telefon_1
     data:
     title: "📊🌙 RCE Planner: NOCNY ARBITRAZ ZATWIERDZONY"
-    message: "Jutro RCE srednia: {{ states('sensor.rce_pse_srednia_cena_jutro') }} PLN/MWh ({{ states('sensor.rce_pse_jutro_vs_dzisiaj_srednia') }}% wyzej). PV: {{ states('sensor.pv_forecast_tomorrow_total') }} kWh. SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_iphone_grzegorz
+    message: "Jutro RCE srednia: {{ states('sensor.rce_pse_srednia_cena_jutro') }} PLN/MWh ({{ states('sensor.rce_pse_jutro_vs_dzisiaj_srednia') }}% wyzej). PV: {{ states('sensor.pv_forecast_tomorrow_total') }} kWh. SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_telefon_2
     data:
     title: "📊🌙 NOCNY ARBITRAZ → TAK"
     message: "RCE jutro: {{ states('sensor.rce_pse_srednia_cena_jutro') }} PLN/MWh (+{{ states('sensor.rce_pse_jutro_vs_dzisiaj_srednia') }}%)" - conditions: - condition: template
@@ -892,17 +892,17 @@
     {{ avg_tomorrow < 200 or pv_forecast > 15 }}
     sequence: - action: input_boolean.turn_off
     target:
-    entity_id: input_boolean.hems_night_arbitrage_approved - action: notify.mobile_app_iphone_henryk
+    entity_id: input_boolean.hems_night_arbitrage_approved - action: notify.mobile_app_telefon_1
     data:
     title: "📊 RCE Planner: BRAK ARBITRAZU"
-    message: "Jutro RCE srednia: {{ states('sensor.rce_pse_srednia_cena_jutro') }} PLN/MWh. PV: {{ states('sensor.pv_forecast_tomorrow_total') }} kWh. Nie oplacalne." - action: notify.mobile_app_iphone_grzegorz
+    message: "Jutro RCE srednia: {{ states('sensor.rce_pse_srednia_cena_jutro') }} PLN/MWh. PV: {{ states('sensor.pv_forecast_tomorrow_total') }} kWh. Nie oplacalne." - action: notify.mobile_app_telefon_2
     data:
     title: "📊 BRAK ARBITRAZU"
     message: "RCE jutro niska ({{ states('sensor.rce_pse_srednia_cena_jutro') }}) lub dobre PV ({{ states('sensor.pv_forecast_tomorrow_total') }} kWh)"
-    default: - action: notify.mobile_app_iphone_henryk
+    default: - action: notify.mobile_app_telefon_1
     data:
     title: "📊 RCE Planner: NEUTRALNE"
-    message: "Jutro RCE: {{ states('sensor.rce_pse_srednia_cena_jutro') }} PLN/MWh | PV: {{ states('sensor.pv_forecast_tomorrow_total') }} kWh | Standardowe zasady nocne" - action: notify.mobile_app_iphone_grzegorz
+    message: "Jutro RCE: {{ states('sensor.rce_pse_srednia_cena_jutro') }} PLN/MWh | PV: {{ states('sensor.pv_forecast_tomorrow_total') }} kWh | Standardowe zasady nocne" - action: notify.mobile_app_telefon_2
     data:
     title: "📊 RCE Planner: NEUTRALNE"
     message: "Standard rules"
@@ -930,7 +930,7 @@
     seconds: 30
     conditions:
   - condition: state
-    entity_id: switch.bojler_3800
+    entity_id: switch.bojler
     state: "off"
   - condition: sun
     after: sunrise
@@ -938,12 +938,12 @@
     actions:
   - action: switch.turn_on
     target:
-    entity_id: switch.bojler_3800
-  - action: notify.mobile_app_iphone_henryk
+    entity_id: switch.bojler
+  - action: notify.mobile_app_telefon_1
     data:
     title: "⚡ Wysokie napiecie → Bojler ON"
     message: "L1:{{ states('sensor.on_grid_l1_voltage') }}V L2:{{ states('sensor.on_grid_l2_voltage') }}V L3:{{ states('sensor.on_grid_l3_voltage') }}V"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "⚡ Wysokie napiecie → Bojler ON"
     message: "L1:{{ states('sensor.on_grid_l1_voltage') }}V L2:{{ states('sensor.on_grid_l2_voltage') }}V L3:{{ states('sensor.on_grid_l3_voltage') }}V"
@@ -969,10 +969,10 @@
     seconds: 30
     conditions:
   - condition: state
-    entity_id: switch.bojler_3800
+    entity_id: switch.bojler
     state: "on"
   - condition: state
-    entity_id: switch.klimatyzacja_socket_1
+    entity_id: switch.klimatyzator
     state: "off"
   - condition: sun
     after: sunrise
@@ -980,12 +980,12 @@
     actions:
   - action: switch.turn_on
     target:
-    entity_id: switch.klimatyzacja_socket_1
-  - action: notify.mobile_app_iphone_henryk
+    entity_id: switch.klimatyzator
+  - action: notify.mobile_app_telefon_1
     data:
     title: "⚡⚡ Bardzo wysokie napiecie → Klima ON"
     message: "L1:{{ states('sensor.on_grid_l1_voltage') }}V L2:{{ states('sensor.on_grid_l2_voltage') }}V L3:{{ states('sensor.on_grid_l3_voltage') }}V"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "⚡⚡ Bardzo wysokie napiecie → Klima ON"
     message: "L1:{{ states('sensor.on_grid_l1_voltage') }}V L2:{{ states('sensor.on_grid_l2_voltage') }}V L3:{{ states('sensor.on_grid_l3_voltage') }}V"
@@ -1021,11 +1021,11 @@
     device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
     value: "18.5"
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "🔴 Krytyczne napiecie → Laduj baterie!"
     message: "L1:{{ states('sensor.on_grid_l1_voltage') }}V"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "🔴 Krytyczne napiecie → Laduj baterie!"
     message: "L1:{{ states('sensor.on_grid_l1_voltage') }}V"
@@ -1050,10 +1050,10 @@
     actions:
   - action: switch.turn_off
     target:
-    entity_id: switch.bojler_3800
+    entity_id: switch.bojler
   - action: switch.turn_off
     target:
-    entity_id: switch.klimatyzacja_socket_1
+    entity_id: switch.klimatyzator
   - choose: - conditions: - condition: time
     before: "13:00:00" - condition: numeric_state
     entity_id: sensor.rce_pse_cena
@@ -1083,11 +1083,11 @@
     entity_id: number.goodwe_depth_of_discharge_on_grid
     data:
     value: 70
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "🌧️ Slaba prognoza"
     message: "Jutro: {{ states('sensor.pv_forecast_tomorrow_total') }} kWh | DOD → 70%"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "🌧️ Slaba prognoza"
     message: "Jutro: {{ states('sensor.pv_forecast_tomorrow_total') }} kWh | DOD → 70%"
@@ -1121,11 +1121,11 @@
     for:
     minutes: 2
     actions:
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "⚠️ Warning falownika"
     message: "Code: {{ states('sensor.warning_code') }}"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "⚠️ Warning falownika"
     message: "Code: {{ states('sensor.warning_code') }}"
@@ -1146,7 +1146,7 @@
     entity_id: sensor.battery_state_of_charge
     above: 80
   - condition: state
-    entity_id: switch.bojler_3800
+    entity_id: switch.bojler
     state: "off"
   - condition: sun
     after: sunrise
@@ -1154,7 +1154,7 @@
     actions:
   - action: switch.turn_on
     target:
-    entity_id: switch.bojler_3800
+    entity_id: switch.bojler
     mode: single
 
 - id: hems_surplus_bojler_off
@@ -1167,12 +1167,12 @@
     minutes: 3
     conditions:
   - condition: state
-    entity_id: switch.bojler_3800
+    entity_id: switch.bojler
     state: "on"
     actions:
   - action: switch.turn_off
     target:
-    entity_id: switch.bojler_3800
+    entity_id: switch.bojler
     mode: single
 
 - id: hems_surplus_klima_on
@@ -1188,10 +1188,10 @@
     entity_id: sensor.battery_state_of_charge
     above: 85
   - condition: state
-    entity_id: switch.klimatyzacja_socket_1
+    entity_id: switch.klimatyzator
     state: "off"
   - condition: state
-    entity_id: switch.bojler_3800
+    entity_id: switch.bojler
     state: "on"
   - condition: sun
     after: sunrise
@@ -1199,7 +1199,7 @@
     actions:
   - action: switch.turn_on
     target:
-    entity_id: switch.klimatyzacja_socket_1
+    entity_id: switch.klimatyzator
     mode: single
 
 - id: hems_surplus_klima_off
@@ -1212,12 +1212,12 @@
     minutes: 3
     conditions:
   - condition: state
-    entity_id: switch.klimatyzacja_socket_1
+    entity_id: switch.klimatyzator
     state: "on"
     actions:
   - action: switch.turn_off
     target:
-    entity_id: switch.klimatyzacja_socket_1
+    entity_id: switch.klimatyzator
     mode: single
 
 - id: hems_surplus_gniazdko_on
@@ -1233,13 +1233,13 @@
     entity_id: sensor.battery_state_of_charge
     above: 90
   - condition: state
-    entity_id: switch.drugie_gniazdko
+    entity_id: switch.gniazdko
     state: "off"
   - condition: state
-    entity_id: switch.bojler_3800
+    entity_id: switch.bojler
     state: "on"
   - condition: state
-    entity_id: switch.klimatyzacja_socket_1
+    entity_id: switch.klimatyzator
     state: "on"
   - condition: sun
     after: sunrise
@@ -1247,7 +1247,7 @@
     actions:
   - action: switch.turn_on
     target:
-    entity_id: switch.drugie_gniazdko
+    entity_id: switch.gniazdko
     mode: single
 
 - id: hems_surplus_gniazdko_off
@@ -1260,12 +1260,12 @@
     minutes: 3
     conditions:
   - condition: state
-    entity_id: switch.drugie_gniazdko
+    entity_id: switch.gniazdko
     state: "on"
     actions:
   - action: switch.turn_off
     target:
-    entity_id: switch.drugie_gniazdko
+    entity_id: switch.gniazdko
     mode: single
 
 - id: hems_emergency_loads_off
@@ -1277,21 +1277,21 @@
     conditions:
   - condition: or
     conditions: - condition: state
-    entity_id: switch.bojler_3800
+    entity_id: switch.bojler
     state: "on" - condition: state
-    entity_id: switch.klimatyzacja_socket_1
+    entity_id: switch.klimatyzator
     state: "on" - condition: state
-    entity_id: switch.drugie_gniazdko
+    entity_id: switch.gniazdko
     state: "on"
     actions:
   - action: switch.turn_off
     target:
-    entity_id: - switch.drugie_gniazdko - switch.klimatyzacja_socket_1 - switch.bojler_3800
-  - action: notify.mobile_app_iphone_henryk
+    entity_id: - switch.gniazdko - switch.klimatyzator - switch.bojler
+  - action: notify.mobile_app_telefon_1
     data:
     title: "🚨 Awaryjne OFF"
     message: "SOC {{ states('sensor.battery_state_of_charge') }}%"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "🚨 Awaryjne OFF"
     message: "SOC {{ states('sensor.battery_state_of_charge') }}%"
@@ -1305,11 +1305,11 @@
   - trigger: time
     at: "21:00:00"
     actions:
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "📊 Raport G13+RCE"
     message: "☀️PV:{{ states('sensor.today_s_pv_generation') }}kWh 🏠Dom:{{ states('sensor.today_load') }}kWh 📤Export:{{ states('sensor.today_energy_export') }}kWh 📥Import:{{ states('sensor.today_energy_import') }}kWh 🔋SOC:{{ states('sensor.battery_state_of_charge') }}% 💰Bilans:{{ states('sensor.g13_net_balance_today') }}zl"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "📊 Raport G13+RCE"
     message: "☀️PV:{{ states('sensor.today_s_pv_generation') }}kWh 🏠Dom:{{ states('sensor.today_load') }}kWh 🔋SOC:{{ states('sensor.battery_state_of_charge') }}%"
@@ -1324,11 +1324,11 @@
     for:
     minutes: 10
     actions:
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "⚖️ Nierownoowaga faz!"
     message: "L1:{{ states('sensor.load_l1') }}W L2:{{ states('sensor.load_l2') }}W L3:{{ states('sensor.load_l3') }}W"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "⚖️ Nierownoowaga faz!"
     message: "L1:{{ states('sensor.load_l1') }}W L2:{{ states('sensor.load_l2') }}W L3:{{ states('sensor.load_l3') }}W"
@@ -1383,10 +1383,10 @@
     target:
     entity_id: select.goodwe_tryb_pracy_falownika
     data:
-    option: "eco_charge" - action: notify.mobile_app_iphone_henryk
+    option: "eco_charge" - action: notify.mobile_app_telefon_1
     data:
     title: "🌧️⚡ Smart Pre-Peak: Laduje z sieci (05:30)"
-    message: "PV forecast: {{ states('sensor.pv_forecast_today_total') }} kWh | SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_iphone_grzegorz
+    message: "PV forecast: {{ states('sensor.pv_forecast_today_total') }} kWh | SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_telefon_2
     data:
     title: "🌧️⚡ Smart Pre-Peak: Laduje z sieci (05:30)"
     message: "SOC: {{ states('sensor.battery_state_of_charge') }}%" - delay: "01:25:00" - action: select.select_option
@@ -1407,10 +1407,10 @@
     data:
     device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
-    value: "18.5" - action: notify.mobile_app_iphone_henryk
+    value: "18.5" - action: notify.mobile_app_telefon_1
     data:
     title: "🌥️ Pogoda slaba — priorytet bateria (10:00)"
-    message: "Radiacja: {{ states('sensor.ecowitt_solar_radiation_9747') }} W/m2 | SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_iphone_grzegorz
+    message: "Radiacja: {{ states('sensor.ecowitt_solar_radiation_9747') }} W/m2 | SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_telefon_2
     data:
     title: "🌥️ Pogoda slaba — priorytet bateria (10:00)"
     message: "SOC: {{ states('sensor.battery_state_of_charge') }}%" - conditions: - condition: trigger
@@ -1429,10 +1429,10 @@
     data:
     device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
-    value: "18.5" - action: notify.mobile_app_iphone_henryk
+    value: "18.5" - action: notify.mobile_app_telefon_1
     data:
     title: "⚠️🔋 OSTATNIA SZANSA — szczyt za 2.5h! (13:30)"
-    message: "SOC: {{ states('sensor.battery_state_of_charge') }}% | O 16:00 = 1.50 zl!" - action: notify.mobile_app_iphone_grzegorz
+    message: "SOC: {{ states('sensor.battery_state_of_charge') }}% | O 16:00 = 1.50 zl!" - action: notify.mobile_app_telefon_2
     data:
     title: "⚠️🔋 OSTATNIA SZANSA (13:30)"
     message: "SOC: {{ states('sensor.battery_state_of_charge') }}%" - conditions: - condition: trigger
@@ -1449,10 +1449,10 @@
     data:
     device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
-    value: "18.5" - action: notify.mobile_app_iphone_henryk
+    value: "18.5" - action: notify.mobile_app_telefon_1
     data:
     title: "☀️⚠️ Pre-Peak LATO: szczyt za 1h! (18:00)"
-    message: "SOC: {{ states('sensor.battery_state_of_charge') }}% | O 19:00 = 1.50 zl!" - action: notify.mobile_app_iphone_grzegorz
+    message: "SOC: {{ states('sensor.battery_state_of_charge') }}% | O 19:00 = 1.50 zl!" - action: notify.mobile_app_telefon_2
     data:
     title: "☀️⚠️ Pre-Peak LATO (18:00)"
     message: "SOC: {{ states('sensor.battery_state_of_charge') }}%" - conditions: - condition: trigger
@@ -1468,10 +1468,10 @@
     data:
     device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
-    value: "18.5" - action: notify.mobile_app_iphone_henryk
+    value: "18.5" - action: notify.mobile_app_telefon_1
     data:
     title: "☁️ Zachmurzenie — priorytet bateria!"
-    message: "Radiacja: {{ states('sensor.ecowitt_solar_radiation_9747') }} W/m2 | SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_iphone_grzegorz
+    message: "Radiacja: {{ states('sensor.ecowitt_solar_radiation_9747') }} W/m2 | SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_telefon_2
     data:
     title: "☁️ Zachmurzenie — priorytet bateria!"
     message: "SOC: {{ states('sensor.battery_state_of_charge') }}%" - conditions: - condition: trigger
@@ -1487,10 +1487,10 @@
     data:
     device_id: ID_TWOJEGO_FALOWNIKA
     parameter: battery_charge_current
-    value: "18.5" - action: notify.mobile_app_iphone_henryk
+    value: "18.5" - action: notify.mobile_app_telefon_1
     data:
     title: "🌧️ Deszcz! Priorytet bateria!"
-    message: "{{ states('sensor.ecowitt_rain_rate_9747') }} mm/h | SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_iphone_grzegorz
+    message: "{{ states('sensor.ecowitt_rain_rate_9747') }} mm/h | SOC: {{ states('sensor.battery_state_of_charge') }}%" - action: notify.mobile_app_telefon_2
     data:
     title: "🌧️ Deszcz! Priorytet bateria!"
     message: "SOC: {{ states('sensor.battery_state_of_charge') }}%"
@@ -1544,11 +1544,11 @@
     entity_id: select.goodwe_tryb_pracy_falownika
     data:
     option: "eco_charge"
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "⚡🔋 Force Grid Charge START (eco 100%)"
     message: "eco_charge + power=100% | SOC: {{ states('sensor.battery_state_of_charge') }}%"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "⚡🔋 Force Grid Charge START"
     message: "SOC: {{ states('sensor.battery_state_of_charge') }}%"
@@ -1574,11 +1574,11 @@
   - action: input_boolean.turn_off
     target:
     entity_id: input_boolean.hems_force_grid_charge
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "✅ Force Grid Charge STOP"
     message: "SOC: {{ states('sensor.battery_state_of_charge') }}% | Powrot do general"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "✅ Force Grid Charge STOP"
     message: "SOC: {{ states('sensor.battery_state_of_charge') }}%"
@@ -1624,11 +1624,11 @@
     entity_id: select.goodwe_tryb_pracy_falownika
     data:
     option: "eco_discharge"
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "🔋➡️🔌 Force Discharge START (eco_discharge)"
     message: "eco_discharge + power=100% + export ON | SOC: {{ states('sensor.battery_state_of_charge') }}%"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "🔋➡️🔌 Force Discharge START"
     message: "SOC: {{ states('sensor.battery_state_of_charge') }}%"
@@ -1664,11 +1664,11 @@
   - action: input_boolean.turn_off
     target:
     entity_id: input_boolean.hems_force_battery_discharge
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "✅ Force Discharge STOP"
     message: "SOC: {{ states('sensor.battery_state_of_charge') }}% | Powrot do general"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "✅ Force Discharge STOP"
     message: "SOC: {{ states('sensor.battery_state_of_charge') }}%"
@@ -1716,11 +1716,11 @@
   - action: input_boolean.turn_off
     target:
     entity_id: - input_boolean.hems_force_grid_charge - input_boolean.hems_force_battery_discharge - input_boolean.hems_modbus_emergency_stop
-  - action: notify.mobile_app_iphone_henryk
+  - action: notify.mobile_app_telefon_1
     data:
     title: "🚨 EMERGENCY STOP!"
     message: "Przywrocono general + eco reset. SOC: {{ states('sensor.battery_state_of_charge') }}%"
-  - action: notify.mobile_app_iphone_grzegorz
+  - action: notify.mobile_app_telefon_2
     data:
     title: "🚨 EMERGENCY STOP!"
     message: "SOC: {{ states('sensor.battery_state_of_charge') }}%"

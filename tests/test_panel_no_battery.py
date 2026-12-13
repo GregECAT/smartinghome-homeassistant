@@ -99,11 +99,15 @@ def test_health_score_does_not_count_a_missing_battery():
     assert out[1] < 90      # an installation with a battery whose readings are gone
 
 
+# the actions that switch a load are listed only when the load is chosen (test_panel_loads.py)
+_LOADS = "boiler_surplus: {entity: 'switch.b'}, managed_loads: {ac: 'switch.a', socket2: 'switch.s'}"
+
+
 def test_autopilot_lists_only_actions_that_work_without_a_battery():
     out = _node("""
       const ids = s => { const d = make(s)._getActionDefs();
         return d.actions.map(a => a.id).concat(Object.values(d.presets).flat()); };
-      return [ids({has_battery: false}), ids({}).length];""")
+      return [ids({has_battery: false, %s}), ids({%s}).length];""" % (_LOADS, _LOADS))
     assert out[0] == ["voltage_boiler", "voltage_klima", "voltage_critical",
                       "surplus_boiler", "surplus_klima", "surplus_gniazdko"]
     assert out[1] > 30
@@ -111,18 +115,19 @@ def test_autopilot_lists_only_actions_that_work_without_a_battery():
 
 def test_autopilot_action_texts_do_not_mention_the_battery():
     texts = _node("""
-      return make({has_battery: false})._getActionDefs().actions.map(a => a.desc + a.slots.join());""")
+      return make({has_battery: false, %s})._getActionDefs().actions.map(a => a.desc + a.slots.join());""" % _LOADS)
     assert not [t for t in texts if re.search(r"SOC|bateri|battery", t)]
 
 
 def test_action_list_follows_a_changed_setting():
     """The settings arrive after the first render and change with the options."""
     out = _node("""
-      const p = make({}); const before = p._getActionDefs().actions.length;
-      p._settings = {has_battery: false}; return [before, p._getActionDefs().actions.length];""")
+      const p = make({%s}); const before = p._getActionDefs().actions.length;
+      p._settings = {has_battery: false, %s}; return [before, p._getActionDefs().actions.length];""" % (_LOADS, _LOADS))
     assert out[0] > out[1] == 6
 
 
+_GUARD = "peak_load_control: {devices: [{entity: 'switch.x', name: 'Grzejnik', power_w: 2000, mode: 'shed'}]}"
 _RENDER = """
       const p = make(%s);
       const els = {};
@@ -131,13 +136,13 @@ _RENDER = """
         { score: 70, factors: { peak: 60 }, weights: { peak: 0.2 } } } } } };
       p._shId = () => 'sensor.score'; p._esc = t => t;
       p._fcStatus = {}; p._deposit = { export_value_factor: 0 };
-      p._calcHEMSScore(); p._renderBoilerSurplus(); p._renderPeakGuard(); p._renderVoltageGuard();
+      p._calcHEMSScore(); p._renderBoilerSurplus(); p._renderLoads(); p._renderPeakGuard(); p._renderVoltageGuard();
       p._renderStrategyPresets();
       return Object.values(els).map(e => e.innerHTML || '').join(' ');"""
 
 
 def test_rendered_texts_do_not_mention_the_battery():
-    html = _node(_RENDER % "{has_battery: false}")
+    html = _node(_RENDER % f"{{has_battery: false, {_GUARD}}}")
     visible = re.sub(r'<(span|label)[^>]*needs-battery.*?</\1>', "", html, flags=re.S)
     found = re.findall(r".{0,40}(?:[Bb]ateri|Ochrona Bat|SOC).{0,30}", visible)
     assert not found
@@ -145,7 +150,7 @@ def test_rendered_texts_do_not_mention_the_battery():
 
 
 def test_rendered_texts_with_a_battery_are_unchanged():
-    html = _node(_RENDER % "{}")
+    html = _node(_RENDER % f"{{{_GUARD}}}")
     for text in ("Szczyt z baterii", "gdy bateria jest pełna", "ponad moc baterii",
                  "najpierw bateria przejmuje energię", "Ochrona Bat."):
         assert text in html

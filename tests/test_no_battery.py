@@ -322,7 +322,8 @@ class _EM:
 @pytest.fixture
 def controller(monkeypatch):
     async def _settings(_hass):
-        return {"voltage_guard": {"enabled": True}, "boiler_surplus": {"enabled": False},
+        return {"voltage_guard": {"enabled": True},
+                "boiler_surplus": {"enabled": False, "entity": "switch.boiler"},
                 "peak_load_control": {"devices": []}}
 
     async def _write(*_a, **_k):
@@ -410,9 +411,10 @@ def _clock(hour):
 def test_legacy_voltage_cascade_charges_only_an_existing_battery(battery):
     em = em_mod.EnergyManager.__new__(em_mod.EnergyManager)
     em.has_battery = battery
+    em.loads = {"boiler": "switch.boiler", "ac": "switch.ac"}
     em._voltage_cascade_active = False
     calls = []
-    for name in ("_enable_charging", "_cascade_boiler", "_switch_on"):
+    for name in ("_enable_charging", "_switch_on"):
         setattr(em, name, _recorder(name, calls))
     result = asyncio.run(em.check_voltage_protection(255, 240, 240, 100))
     assert ("_enable_charging" in calls) is battery
@@ -476,6 +478,7 @@ def test_offline_alarm_mentions_the_battery_only_when_there_is_one(battery):
 
 def test_boiler_runs_on_export_alone_without_a_battery():
     boiler = bs.BoilerSurplus()
+    boiler.configure({"entity": "switch.boiler"})
     inp = bs.BoilerInput(hour=12, soc=None, export_w=3500, import_w=0, battery_w=0, max_voltage=240, state="off")
     boiler.decide(inp, now=1000)
     service, reason = boiler.decide(inp, now=1000 + bs.ON_HOLD_S)

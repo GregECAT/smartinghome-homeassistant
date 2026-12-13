@@ -1350,12 +1350,6 @@ TIME_SOFAR_DISCHARGE_END: Final = "time.sofarsolar_timed_discharge_end"
 BINARY_RCE_CHEAPEST: Final = "binary_sensor.rce_pse_tanie_okno_aktywne"
 BINARY_RCE_EXPENSIVE: Final = "binary_sensor.rce_pse_drogie_okno_aktywne"
 
-# Controllable devices
-SWITCH_BOILER: Final = "switch.bojler_3800"
-SWITCH_AC: Final = "switch.klimatyzacja_socket_1"
-SWITCH_SOCKET2: Final = "switch.drugie_gniazdko"
-SWITCH_FLOOD_PUMP: Final = "switch.pompa_zalania_socket_1"
-
 # =============================================================================
 # Services
 # =============================================================================

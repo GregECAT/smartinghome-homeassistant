@@ -612,6 +612,7 @@ async def async_setup_services(
             "pv_power": data.get("sensor.pv_power"),
             # GoodWe raw: +export/-import → invert to AI convention: +import/-export
             "grid_power": -1 * float(data.get("sensor.meter_active_power_total") or 0),
+            "managed_loads": dict(energy_mgr.loads),
             "has_battery": data.get("has_battery", True),
             "battery_soc": data.get("sensor.battery_state_of_charge"),
             "battery_power": data.get("sensor.battery_power"),
