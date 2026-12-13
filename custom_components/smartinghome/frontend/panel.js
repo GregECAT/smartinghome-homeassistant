@@ -1087,6 +1087,7 @@ class SmartingHomePanel extends HTMLElement {
   }
 
   _renderHeatPumpTile() {
+    if (this._op && !this._hasGridMeter) this._renderOperatorMeter();
     const el = this.shadowRoot.getElementById('ov-heat-pump');
     if (!el) return;
     const b = this._hp;
@@ -1135,7 +1136,12 @@ class SmartingHomePanel extends HTMLElement {
     } catch (e) {
       this._opAt = now - 540000;      // not started yet — again in a minute, the last known numbers stay
     }
-    const view = this._operatorMeterView(this._op);
+    this._renderOperatorMeter();
+  }
+
+  // Also after every answer of the pump: its power "now" must be the one its own tile shows
+  _renderOperatorMeter() {
+    const view = this._operatorMeterView(this._op, this._hp);
     const put = (id, html) => {
       const el = this.shadowRoot.getElementById(id);
       if (el) { el.innerHTML = html; if (id !== 'ov-no-meter') el.style.display = html ? '' : 'none'; }
@@ -1147,7 +1153,7 @@ class SmartingHomePanel extends HTMLElement {
   }
 
   // Same numbers and the same VAT rule as the panel "Energia i koszty"
-  _operatorMeterView(d) {
+  _operatorMeterView(d, pump = d?.heat_pump) {
     const note = 'Falownik nie ma licznika sieci, więc nie wiadomo na żywo, ile prądu zużywa dom i ile idzie do sieci.';
     const day = (d?.daily || []).filter(x => (x.hours === undefined || x.hours >= 23) && x.kwh != null).pop();
     const m = d?.current_month || {};
@@ -1159,7 +1165,6 @@ class SmartingHomePanel extends HTMLElement {
     const costs = d.tariff && !d.tariff.needs_input;
     const zl = (v, digits = 2) => `${n(v * (home ? 1.23 : 1), digits)} zł${home ? '' : ' netto'}`;
     const date = iso => `${iso.slice(8, 10)}.${iso.slice(5, 7)}`;
-    const pump = d.heat_pump;
     const sun = d.balance?.current_month;
     const sent = d.exchange?.current_month?.export_kwh;
     const last = day ? `<div class="node-big" style="color:#f8fafc">${n(day.kwh, 1)} kWh</div>
@@ -15497,7 +15502,7 @@ class SmartingHomePanel extends HTMLElement {
             <!-- ℹ️ Info -->
             <div class="card" style="grid-column: 1 / -1">
               <div class="card-title">ℹ️ Informacje</div>
-              <div class="dr"><span class="lb">Wersja integracji</span><span class="vl">1.123.1</span></div>
+              <div class="dr"><span class="lb">Wersja integracji</span><span class="vl">1.123.2</span></div>
               <div class="dr"><span class="lb">Ścieżka zdjęć</span><span class="vl" style="font-size:10px">/config/www/smartinghome/</span></div>
               <div class="dr"><span class="lb">Dokumentacja</span><span class="vl"><a href="https://smartinghome.pl/hems/" target="_blank" style="color:#00d4ff">smartinghome.pl/hems</a></span></div>
               <div class="dr"><span class="lb">Wsparcie</span><span class="vl"><a href="https://github.com/GregECAT/smartinghome-homeassistant/issues" target="_blank" style="color:#00d4ff">GitHub Issues</a></span></div>

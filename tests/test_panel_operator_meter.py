@@ -93,6 +93,20 @@ def test_the_meter_is_asked_rarely_and_only_where_it_is_needed():
     assert out == [[2, "smartinghome/meter/summary"], [0, ""]]
 
 
+def test_the_pump_in_the_house_card_is_as_fresh_as_its_own_tile():
+    """The operator's data is asked for every 10 minutes, the pump every 30 seconds — one page, one power."""
+    out = _page(f"""
+      const p = page({{grid_meter: false}});
+      p._op = {json.dumps(SUMMARY)};
+      return [2400, 0, null].map(w => {{
+        p._hp = w === null ? null : {{ name: 'Pompa ciepła', state: {{ key: 'heating', label: 'Grzeje dom' }}, mode: 'auto', power_w: w, alarms: [] }};
+        p._renderHeatPumpTile();
+        return p.shadowRoot.getElementById('ov-no-meter').innerHTML || '';
+      }});""")
+    runs, stops, gone = (" ".join(re.sub(r"<[^>]+>", " ", v).split()) for v in out)
+    assert "2,4 kW" in runs and "0,0 kW" in stops and "kW" not in gone and "licznika sieci" in gone
+
+
 @pytest.mark.parametrize("anchor", [
     'id="v-load"', 'id="ov-phases"', 'id="ov-grid-live"', 'id="ov-autarky"', 'id="ov-surplus"', 'id="ov-net-grid"',
     'id="ov-money"', 'id="ov-hems-score"'])
