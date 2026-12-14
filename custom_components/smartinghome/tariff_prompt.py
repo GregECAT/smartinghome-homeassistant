@@ -397,7 +397,7 @@ def _build_g13_context(
             f"- Drogi szczyt popołudniowy ({ctx.most_expensive_price:.2f} PLN/kWh) "
             f"zaczyna się o {afternoon_start}:00 — za {hours_left} godzin.\n"
             f"- Do godziny {afternoon_start}:00 powinieneś naładować baterię do 100% "
-            f"i uruchomić energochłonne urządzenia (bojler, AGD).\n"
+            f"i uruchomić energochłonne urządzenia (np. AGD).\n"
             f"- NIE pisz że szczyt zaczyna się o 15:00 ani 16:00 — LATEM zaczyna się o {afternoon_start}:00!"
         )
     elif zone == G13Zone.AFTERNOON_PEAK:

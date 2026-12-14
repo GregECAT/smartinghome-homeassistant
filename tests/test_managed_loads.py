@@ -13,6 +13,7 @@ import asyncio
 import json
 import re
 import types
+from datetime import datetime
 from pathlib import Path
 
 import managed_loads_day
@@ -408,9 +409,15 @@ def _prompts(loads):
 _LOAD_WORDS = re.compile(r"boiler|bojler|socket|gniazd|klima|air condition|\bAC\b|switch_o|3\.8", re.I)
 
 
-def test_ai_is_told_only_about_the_chosen_loads():
-    for prompt in _prompts({}):
-        assert not _LOAD_WORDS.findall(prompt)
+def test_ai_is_told_only_about_the_chosen_loads(monkeypatch):
+    for hour in range(24):                                        # the advice depends on the zone of the tariff
+        class At(datetime):
+            @classmethod
+            def now(cls, tz=None, hour=hour):
+                return cls(2026, 12, 14, hour, 10)
+        monkeypatch.setattr(eng, "datetime", At)
+        for prompt in _prompts({}):
+            assert not _LOAD_WORDS.findall(prompt), hour
     analysis, controller, strategist = _prompts({"boiler": "switch.grzalka", "ac": "switch.klima"})
     assert "switch.grzalka" in controller and "'boiler'|'ac'\"" in controller.replace(")", "\"")
     for prompt in (analysis, controller, strategist):
