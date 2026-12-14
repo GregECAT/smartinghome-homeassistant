@@ -72,6 +72,75 @@ def test_cop_only_while_the_pump_heats():
     assert hp.cop_now({"compressor": True, "power_el": 30.0, "power_heat": 900.0}) is None
 
 
+# ── the valve against the temperatures ──
+
+def heats(check, start, steps, **fixed):
+    """Feed a reading every minute; `steps` is {minute: changed readings}, the last key ends the run."""
+    r, out = {"compressor": True, "valve": "dhw", **fixed}, {}
+    for i in range(max(steps) + 1):
+        r = {**r, **steps.get(i, {})}
+        out[i] = check.read(start + timedelta(minutes=i), r)
+    return out
+
+
+def test_a_valve_left_on_water_does_not_hide_that_the_buffer_is_heated():
+    out = heats(hp.ValveCheck(), T0, {0: {"dhw": 41.0, "buffer_top": 30.5, "buffer_bottom": 30.5, "supply": 42.0},
+                                      10: {"buffer_top": 32.8, "buffer_bottom": 32.7}, 12: {"dhw": 40.9}, 60: {}})
+    assert out[9] == "dhw"                                       # nothing speaks against the valve yet
+    assert {out[i] for i in range(10, 61)} == {"heating"}        # and it stays so when the buffer stops rising
+
+
+def test_water_is_not_heated_by_a_colder_supply():
+    out = heats(hp.ValveCheck(), T0, {0: {"dhw": 45.0, "buffer_top": 38.0, "supply": 41.0}, 40: {}})
+    assert out[19] == "dhw" and out[20] == out[40] == "heating"
+
+
+def test_the_slow_start_of_water_heating_is_still_water_heating():
+    # the water mixes and falls first, the supply is reported late (every 10–20 min)
+    out = heats(hp.ValveCheck(), T0, {0: {"dhw": 37.7, "buffer_top": 38.8, "buffer_bottom": 28.4, "supply": 30.7},
+                                      2: {"dhw": 36.7}, 14: {"dhw": 37.5}, 21: {"supply": 41.2}, 22: {"dhw": 39.8},
+                                      31: {"supply": 44.6}, 32: {"dhw": 43.1}, 45: {}})
+    assert set(out.values()) == {"dhw"}
+
+
+def test_after_the_water_is_hot_the_same_run_heats_the_house():
+    out = heats(hp.ValveCheck(), T0, {0: {"dhw": 43.1, "buffer_top": 38.4, "supply": 44.6},
+                                      19: {"dhw": 45.0, "supply": 42.9}, 60: {}})
+    assert out[19] == out[38] == "dhw" and out[39] == out[60] == "heating"
+
+
+def test_water_heating_switched_off_means_the_house():
+    check = hp.ValveCheck()
+    r = {"compressor": True, "valve": "dhw", "dhw": 47.8, "set_dhw_on": False}
+    assert check.read(T0, r) == "heating"
+    assert check.read(T0, {**r, "disinfection": True}) == "dhw"
+
+
+def test_a_valve_caught_lying_is_not_believed_at_the_next_start():
+    check = hp.ValveCheck()
+    heats(check, T0, {0: {"dhw": 41.0, "buffer_top": 30.0, "supply": 42.0}, 10: {"buffer_top": 33.0}, 20: {}})
+    check.read(T0 + timedelta(minutes=21), {"compressor": False, "valve": "dhw", "dhw": 40.0})
+    check.read(T0 + timedelta(minutes=22), {"dhw": None})        # a break in the connection changes nothing
+    out = heats(check, T0 + timedelta(minutes=60), {0: {"dhw": 34.0, "buffer_top": 33.0, "supply": 38.0},
+                                                    12: {"dhw": 36.0}, 20: {}})
+    assert out[0] is out[11] is None                             # "Pracuje": nobody knows yet
+    assert out[12] == out[20] == "dhw"                           # the water gets warmer
+    check.read(T0 + timedelta(minutes=90), {"compressor": True, "valve": "heating"})
+    assert check.read(T0 + timedelta(minutes=120), {"compressor": True, "valve": "dhw", "dhw": 36.0}) == "dhw"   # it moves again
+
+
+def test_other_positions_of_the_valve_are_taken_as_they_are():
+    for valve in ("heating", None):
+        out = heats(hp.ValveCheck(), T0, {0: {"dhw": 40.0, "buffer_top": 38.0, "supply": 48.0}, 10: {"dhw": 44.0}, 30: {}}, valve=valve)
+        assert set(out.values()) == {valve}
+
+
+def test_defrosting_says_nothing_about_the_valve():
+    out = heats(hp.ValveCheck(), T0, {0: {"dhw": 44.0, "buffer_top": 34.0, "supply": 47.0},
+                                      5: {"defrost": True, "supply": 25.0}, 15: {"defrost": False}, 28: {"supply": 47.0}, 30: {}})
+    assert set(out.values()) == {"dhw"}                          # cold for 23 min, but only 13 of them heating
+
+
 # ── daily book-keeping ──
 
 def run(log, start, minutes, step=1, price=1.0, pv=0.0, **r):

@@ -135,6 +135,70 @@ def heater_on(r: dict[str, Any]) -> bool:
     return bool(r.get("heater_dhw")) or bool(r.get("heater_buffer"))
 
 
+VALVE_WINDOW = timedelta(minutes=20)   # some pumps report through a cloud, a step every 10–20 min
+
+
+class ValveCheck:
+    """The valve on "hot water" checked against the temperatures.
+
+    A valve sensor can stay on "hot water" long after the pump has gone back to the house (seen with a pump read
+    through a cloud). The temperatures tell: water does not get warmer from a colder supply, and when the buffer
+    warms up while the water does not, it is the buffer that is heated. "Heating" is taken as it is — water can be
+    warmed by something else at the same time. A sensor once caught lying is not believed at the next start until it moves.
+    """
+
+    def __init__(self) -> None:
+        self._raw: str | None = None
+        self._doubt = False
+        self._restart()
+
+    def _restart(self) -> None:
+        self._verdict: str | None = None
+        self._clear()
+
+    def _clear(self) -> None:
+        self._samples: list[tuple[datetime, float | None, float | None]] = []   # time, water, buffer
+        self._cold: datetime | None = None                                      # supply colder than the water since
+
+    def read(self, now: datetime, r: dict[str, Any]) -> str | None:
+        """"dhw", "heating" or None (not known) in place of the valve's own word."""
+        raw = r.get("valve")
+        if raw is None:
+            return None
+        if raw != self._raw:
+            self._raw, self._doubt = raw, False
+            self._restart()
+        if raw != "dhw" or r.get("disinfection"):
+            return raw
+        if running(r) is False:
+            self._restart()
+            return raw
+        if r.get("defrost"):
+            self._clear()
+        else:
+            self._judge(now, r)
+        if r.get("set_dhw_on") is False:
+            self._verdict = "heating"
+        return self._verdict or (None if self._doubt else raw)
+
+    def _judge(self, now: datetime, r: dict[str, Any]) -> None:
+        water, supply = r.get("dhw"), r.get("supply")
+        buffers = [r[k] for k in ("buffer_top", "buffer_bottom") if r.get(k) is not None]
+        self._samples = [s for s in self._samples if now - s[0] <= VALVE_WINDOW]
+        self._samples.append((now, water, sum(buffers) / len(buffers) if buffers else None))
+        cold = water is not None and supply is not None and supply < water - 1
+        self._cold = (self._cold or now) if cold else None
+        warmer, buffer_warmer = self._rise(1), self._rise(2)
+        if warmer >= 1:
+            self._verdict = "dhw"
+        elif warmer < 0.5 and (buffer_warmer >= 1 or (self._cold and now - self._cold >= VALVE_WINDOW)):
+            self._verdict, self._doubt = "heating", True
+
+    def _rise(self, column: int) -> float:
+        values = [s[column] for s in self._samples if s[column] is not None]
+        return values[-1] - min(values) if values else 0.0
+
+
 _SEEN = ("compressor", "power_el", "dhw", "buffer_top", "supply", "outdoor")
 
 

@@ -100,6 +100,7 @@ class HeatPumpManager:
         self.detected: dict[str, Any] | None = None
         self.names: dict[str, str] = {}
         self.book = hp.DayLog()
+        self.valve = hp.ValveCheck()
         self.writer = hp.Writer()
         self.pv_boost = hp.PvBoost(2500, 15)
         self.snapshot: dict[str, Any] = {}
@@ -325,6 +326,8 @@ class HeatPumpManager:
     async def _run(self) -> None:
         now = self._now()
         r, controls, faults = self._read()
+        if "valve" in r:
+            r["valve"] = self.valve.read(now, r)
         state = hp.state_of(r, faults)
         if state["key"] != "nodata":
             self._seen = now

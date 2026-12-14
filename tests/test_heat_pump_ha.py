@@ -262,6 +262,24 @@ def test_a_failed_command_is_reported_not_hidden():
     h.run(h.m.async_tick())                                       # the loop survives
 
 
+def test_the_panel_and_the_book_follow_the_temperatures_not_a_stuck_valve():
+    h = House()
+    valve, water, top = (f"sensor.tech_{n}" for n in ("zawor_bufor_cwu", "temperatura_c_w_u_current_temperature",
+                                                      "temperatura_bufora_gorna_current_temperature"))
+    h.states[valve] = SimpleNamespace(state="CWU", attributes={})
+    h.set("binary_sensor.tech_sprezarka", "on")
+    h.set(water, "41.0")
+    h.set(top, "30.5")
+    assert h.tick()["state"]["key"] == "dhw"
+    for i in range(30):
+        if i == 5:
+            h.set(top, "33.0")
+        snap = h.tick(1)
+    assert snap["state"]["key"] == "heating" and snap["r"]["valve"] == "heating"
+    day = h.m.book.day(h.now.date())
+    assert day["heat_min"] == pytest.approx(24) and day["dhw_min"] == pytest.approx(6)
+
+
 def test_a_fault_is_announced_once_and_then_cleared():
     h = House()
     h.tick()
