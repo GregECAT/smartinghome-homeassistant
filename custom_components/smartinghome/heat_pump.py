@@ -47,6 +47,8 @@ ROLES: dict[str, tuple[str, str]] = {
     "meter_power": ("Podlicznik prądu przed pompą — moc", "Energia"),
     "flow": ("Przepływ", "Praca"),
     "compressor": ("Sprężarka", "Praca"),
+    "run_time": ("Czas pracy sprężarki od włączenia", "Praca"),
+    "idle_time": ("Czas postoju sprężarki od wyłączenia", "Praca"),
     "defrost": ("Odszranianie", "Praca"),
     "fan": ("Wentylator", "Praca"),
     "circ_pump": ("Pompa obiegowa", "Praca"),
@@ -74,6 +76,7 @@ ROLES: dict[str, tuple[str, str]] = {
 _FLAGS = ("compressor", "defrost", "heater_dhw", "heater_buffer", "disinfection", "blocked", "sg_contact",
           "set_power", "set_dhw_on", "set_heating_on", "set_dhw_priority")
 _TEXTS = ("model", "set_heating_mode")
+_MINUTES = ("run_time", "idle_time")
 _UNKNOWN = ("", "unknown", "unavailable", "none", "nan")
 _OFF_WORDS = ("off", "false", "no", "nie", "normal", "idle", "standby", "inactive", "none", "stop", "stopped")
 RUNNING_W = 150.0   # without a compressor sensor: a pump that takes more than this is working
@@ -107,6 +110,8 @@ def reading(role: str, state: Any, unit: str = "") -> Any:
         return None
     if number is None:
         return None
+    if role in _MINUTES:
+        return number / 60 if unit == "s" else number
     if unit == "kw":
         return number * 1000
     if unit in ("mw", "mwh"):
@@ -133,6 +138,45 @@ def running(r: dict[str, Any]) -> bool | None:
 
 def heater_on(r: dict[str, Any]) -> bool:
     return bool(r.get("heater_dhw")) or bool(r.get("heater_buffer"))
+
+
+class CompressorCheck:
+    """The word "works" checked against the counters of the pump: minutes of this run and of this pause.
+
+    A pump read through a cloud can miss a whole pause: "on" and the last power stay for an hour and a half while the
+    compressor stands (seen in a real house, 4 kWh too much in one night). The counters come in all the same and only
+    one of them moves at a time. When both have moved since the last reading, the one that began again is the present one.
+    """
+
+    def __init__(self, saved: Any = None) -> None:
+        saved = saved if isinstance(saved, dict) else {}
+        last = saved.get("last")
+        self._last: dict[str, Any] = {k: v for k, v in last.items() if isinstance(v, (int, float))} if isinstance(last, dict) else {}
+        self._standing = saved.get("standing") is True
+
+    def dump(self) -> dict[str, Any]:
+        return {"last": self._last, "standing": self._standing}
+
+    def read(self, r: dict[str, Any]) -> dict[str, Any]:
+        """The readings; in a pause the pump has not reported — with the compressor off and without its power."""
+        if any(r.get(k) is None for k in _MINUTES):
+            return r                                                # one counter could hold the pump still for ever
+        self._judge({k: r[k] for k in (*_MINUTES, "compressor", "power_el") if r.get(k) is not None})
+        if not self._standing or not running(r):
+            return r
+        gone = ("power_heat",) if heater_on(r) else ("power_heat", "power_el")
+        return {**r, "compressor": False, **{k: 0.0 for k in gone if r.get(k) is not None}}
+
+    def _judge(self, now: dict[str, Any]) -> None:
+        last, self._last = self._last, now
+        moved = {k for k, v in now.items() if k in last and last[k] != v}
+        started = "compressor" in moved and now["compressor"]
+        if moved.issuperset(_MINUTES):
+            self._standing = now["idle_time"] < last["idle_time"] and now["run_time"] > last["run_time"]
+        elif "idle_time" in moved:
+            self._standing = not started
+        elif "run_time" in moved or started or ("power_el" in moved and now["power_el"] > RUNNING_W):
+            self._standing = False
 
 
 VALVE_WINDOW = timedelta(minutes=20)   # some pumps report through a cloud, a step every 10–20 min

@@ -280,6 +280,28 @@ def test_the_panel_and_the_book_follow_the_temperatures_not_a_stuck_valve():
     assert day["heat_min"] == pytest.approx(24) and day["dhw_min"] == pytest.approx(6)
 
 
+def test_a_pause_is_seen_although_the_pump_still_reports_work():
+    h = House()
+    run, idle = "sensor.tech_czas_pracy_sprezarki", "sensor.tech_czas_postoju_sprezarki"
+    h.states[run] = SimpleNamespace(state="70", attributes={"unit_of_measurement": "min"})
+    h.states[idle] = SimpleNamespace(state="42", attributes={"unit_of_measurement": "min"})
+    h.set("binary_sensor.tech_sprezarka", "on")
+    h.set("sensor.tech_moc_elektryczna", "2.3")
+    assert h.tick()["state"]["key"] == "running"
+    h.set(run, "80")
+    h.tick(10)
+    h.set(idle, "8")
+    assert h.tick(1)["state"]["key"] == "idle"
+    counted = h.m.book.total_el
+    for _ in range(30):
+        s = h.tick(1)
+    assert h.m.book.total_el == counted and s["r"]["power_el"] == 0.0 and h.m.brief()["power_w"] == 0.0
+    other = House()
+    other.m._restore(h.m._data())                                 # Home Assistant restarts during the pause
+    other.states.update(h.states)
+    assert other.tick()["state"]["key"] == "idle"
+
+
 def test_a_fault_is_announced_once_and_then_cleared():
     h = House()
     h.tick()

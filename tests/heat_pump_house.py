@@ -57,6 +57,7 @@ TECH = [
     tech_tile(1575, "Moc grzewcza", "moc_grzewcza", unit="kW", device_class="power"),
     tech_tile(1590, "COP", "cop", unit="", device_class=""),
     tech_tile(1666, "Czas pracy sprężarki", "czas_pracy_sprezarki", unit="min", device_class="duration"),
+    tech_tile(1668, "Czas postoju sprężarki", "czas_postoju_sprezarki", unit="min", device_class="duration"),
     tech_tile(2310, "Model pompy ciepła", "model_pompy_ciepla", "text", "", ""),
     tech_tile(2455, "Temperatura załączania ogrzewania CO Temperatura", "temperatura_zalaczania_ogrzewania_co_temperatura", "temperature"),
     tech_tile(12017, "Grzałka bufora", "grzalka_bufora", unit="", device_class=""),

@@ -19,6 +19,8 @@ KOLTON = {
     "power_heat": "sensor.tech_moc_grzewcza",
     "cop": "sensor.tech_cop",
     "compressor": "binary_sensor.tech_sprezarka",
+    "run_time": "sensor.tech_czas_pracy_sprezarki",
+    "idle_time": "sensor.tech_czas_postoju_sprezarki",
     "defrost": "binary_sensor.tech_zawor_odwracajacy",
     "fan": "sensor.tech_wentylator",
     "circ_pump": "sensor.tech_pompa_gornego_zrodla",
@@ -65,6 +67,23 @@ def test_a_pump_with_english_names():
     assert e["defrost"] == "binary_sensor.hp_defrost"
     assert e["set_heating_temp"] == "climate.hp_zone_1"
     assert e["set_dhw_temp"] == "water_heater.hp_tank"
+
+
+def test_only_the_counters_of_the_present_run_and_pause_are_taken():
+    """Hours since the pump was installed, and the shortest pause allowed, say nothing about this moment."""
+    def duration(entity, name, unit):
+        return row(entity, name, "aquarea_like", unit, "duration", device="a2w", entry="e2")
+    wrong = [duration("sensor.hp_total", "Total compressor run time", "min"),
+             duration("sensor.hp_hours", "Compressor run time", "h"),
+             duration("sensor.hp_min_idle", "Minimum compressor idle time", "min")]
+    e = hd.detect([*english(), *wrong])["entities"]
+    assert e["run_time"] == e["idle_time"] == ""
+    right = [duration("sensor.hp_run", "Compressor run time", "min"), duration("sensor.hp_idle", "Compressor idle time", "min")]
+    e = hd.detect([*english(), *wrong, *right])["entities"]
+    assert (e["run_time"], e["idle_time"]) == ("sensor.hp_run", "sensor.hp_idle")
+    polish = [duration("sensor.a_total", "Łączny czas pracy sprężarki", "min"),
+              duration("sensor.b_run", "Czas pracy sprężarki od włączenia", "min")]
+    assert hd.detect([*english(), *polish])["entities"]["run_time"] == "sensor.b_run"
 
 
 @pytest.mark.parametrize("rows", [[], air_conditioner(), wood_boiler_room(), [*air_conditioner(), *wood_boiler_room()]])

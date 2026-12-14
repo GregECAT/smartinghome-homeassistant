@@ -100,6 +100,7 @@ class HeatPumpManager:
         self.detected: dict[str, Any] | None = None
         self.names: dict[str, str] = {}
         self.book = hp.DayLog()
+        self.compressor = hp.CompressorCheck()
         self.valve = hp.ValveCheck()
         self.writer = hp.Writer()
         self.pv_boost = hp.PvBoost(2500, 15)
@@ -203,6 +204,7 @@ class HeatPumpManager:
         if not isinstance(raw, dict):
             return
         self.book = hp.DayLog(raw.get("book"))
+        self.compressor = hp.CompressorCheck(raw.get("compressor"))
         self.writer = hp.Writer(raw.get("writer"))
         base = raw.get("base") if isinstance(raw.get("base"), dict) else {}
         self.base = {k: hp._num(base.get(k)) for k in _CHANNELS}
@@ -212,7 +214,8 @@ class HeatPumpManager:
         self.log.extend(e for e in raw.get("log") or [] if isinstance(e, dict))
 
     def _data(self) -> dict[str, Any]:
-        return {"book": self.book.dump(), "writer": self.writer.dump(), "base": self.base, "base_role": self.base_role,
+        return {"book": self.book.dump(), "compressor": self.compressor.dump(), "writer": self.writer.dump(),
+                "base": self.base, "base_role": self.base_role,
                 "hold": {k: t.isoformat() for k, t in self.hold.items()},
                 "dhw_now": self.dhw_now.isoformat() if self.dhw_now else None, "log": list(self.log)}
 
@@ -326,6 +329,7 @@ class HeatPumpManager:
     async def _run(self) -> None:
         now = self._now()
         r, controls, faults = self._read()
+        r = self.compressor.read(r)
         if "valve" in r:
             r["valve"] = self.valve.read(now, r)
         state = hp.state_of(r, faults)

@@ -24,12 +24,14 @@ POWER = ("w", "kw")
 ENERGY = ("wh", "kwh", "mwh")
 FLOW = ("l/h", "l/min", "m³/h", "m3/h")
 SPEED = ("hz", "%", "rpm", "obr/min")
+MINUTES = ("min", "s")
 ANY = None          # any unit
 NONE = ("",)        # only without a unit
 
 _TARGET = r"zadan|target|set ?point|nastaw|docelow"
 _DHW = r"c ?w ?u\b|cwu|dhw|hot water|domestic|\btank\b|zasobnik|warmwasser"
 _BUFFER = r"bufor|buffer"
+_NOT_NOW = r"minimal|minimum|maks|\bmax|total|calkowit|\blacz|suma|today|dzis|average|sredni"
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,9 @@ READINGS: dict[str, Rule] = {
     "cop": Rule(_SENSOR, (r"\bcop\b",), NONE),
     "compressor": Rule(_FLAG, (r"sprezark|compressor|verdichter",), (*NONE, *SPEED),
                        r"czas|time|temp|blok|count|minimal|hours|start|current|model|power"),
+    # minutes of the present run and pause — not the hours since the pump was installed
+    "run_time": Rule(_SENSOR, (r"czas pracy spr|compressor.*(?:run ?time|running time|on time)",), MINUTES, _NOT_NOW),
+    "idle_time": Rule(_SENSOR, (r"czas postoju|compressor.*(?:idle time|standstill|off time)",), MINUTES, _NOT_NOW),
     "defrost": Rule(_FLAG, (r"odszran|defrost|abtau", r"rozmraz|zawor odwrac|reversing valve"), NONE, r"\btac|tray"),
     "fan": Rule(_SENSOR, (r"wentylator|\bfan\b",), SPEED, r"blok|wybieg"),
     "circ_pump": Rule(_FLAG, (r"pomp\w* (?:gorn|obieg|ladow)|circulat\w* pump|water pump|pump (?:speed|duty)",), (*NONE, *SPEED)),

@@ -20,6 +20,8 @@ T0 = datetime(2026, 12, 14, 10, 0)
     ("energy_el", "900", "Wh", 0.9),
     ("outdoor", "50", "°F", 10.0),
     ("flow", "20", "L/min", 1200.0),
+    ("idle_time", "300", "s", 5.0),
+    ("run_time", "35", "min", 35.0),
     ("flow", "1.2", "m³/h", 1200.0),
     ("compressor", "on", "", True),
     ("compressor", "0", "Hz", False),
@@ -139,6 +141,89 @@ def test_defrosting_says_nothing_about_the_valve():
     out = heats(hp.ValveCheck(), T0, {0: {"dhw": 44.0, "buffer_top": 34.0, "supply": 47.0},
                                       5: {"defrost": True, "supply": 25.0}, 15: {"defrost": False}, 28: {"supply": 47.0}, 30: {}})
     assert set(out.values()) == {"dhw"}                          # cold for 23 min, but only 13 of them heating
+
+
+# ── the compressor against its own counters ──
+
+WORKS = {"compressor": True, "power_el": 2600.0, "power_heat": 8000.0}
+
+
+def counts(check, steps, start=T0, **fixed):
+    """Feed a reading every minute; `steps` is {minute: changed readings}, the last key ends the run."""
+    r, out = {**WORKS, **fixed}, {}
+    for i in range(max(steps) + 1):
+        r = {**r, **steps.get(i, {})}
+        out[i] = check.read(r)
+    return out
+
+
+def test_a_pause_the_pump_did_not_report_is_seen_by_its_counters():
+    # a real night: "on" and 2.6 kW all the time, while the compressor stood for over an hour and a half
+    out = counts(hp.CompressorCheck(), {0: {"run_time": 37.0, "idle_time": 44.0}, 12: {"run_time": 38.0, "idle_time": 10.0},
+                                        22: {"idle_time": 22.0}, 92: {"idle_time": 90.0},
+                                        103: {"idle_time": 99.0, "run_time": 4.0}, 120: {}})
+    assert all(hp.running(out[i]) for i in [*range(12), *range(103, 121)])
+    pause = [out[i] for i in range(12, 103)]
+    assert not any(hp.running(r) for r in pause)
+    assert {(r["power_el"], r["power_heat"]) for r in pause} == {(0.0, 0.0)}
+    assert out[103]["power_el"] == 2600.0 and hp.state_of(out[50], [])["key"] == "idle" and hp.cop_now(out[50]) is None
+
+
+def test_the_unreported_pause_is_not_put_into_the_book():
+    log = hp.DayLog()
+    out = counts(hp.CompressorCheck(), {0: {"run_time": 50.0, "idle_time": 5.0}, 10: {"run_time": 60.0, "idle_time": 1.0}, 70: {}})
+    for i, r in out.items():
+        log.tick(T0 + timedelta(minutes=i), r, price=1.0, pv_w=0)
+    d = log.day(T0.date())
+    assert d["el"] == pytest.approx(2.6 * 10 / 60, abs=0.01) and d["heat"] == pytest.approx(8.0 * 10 / 60, abs=0.01)
+    assert d["run_min"] == pytest.approx(10)
+
+
+def test_a_start_is_not_taken_for_a_pause():
+    # at the start the last value of the pause comes in together with the first minutes of work, or even before them
+    out = counts(hp.CompressorCheck(), {0: {"compressor": False, "power_el": 0.0, "run_time": 33.0, "idle_time": 32.0},
+                                        10: {"idle_time": 43.0, "compressor": True, "power_el": 1700.0},
+                                        17: {"idle_time": 44.0, "run_time": 7.0}, 30: {"run_time": 20.0}, 40: {}})
+    assert [hp.running(out[i]) for i in (9, 10, 17, 30, 40)] == [False, True, True, True, True]
+
+
+@pytest.mark.parametrize("sign", [{"run_time": 12.0}, {"power_el": 2400.0}])
+def test_any_sign_of_work_ends_the_pause(sign):
+    out = counts(hp.CompressorCheck(), {0: {"run_time": 80.0, "idle_time": 42.0}, 5: {"idle_time": 3.0}, 30: sign, 31: {}})
+    assert not hp.running(out[29]) and hp.running(out[30]) and hp.running(out[31])
+
+
+def test_when_the_counters_do_not_tell_the_pump_is_believed():
+    out = counts(hp.CompressorCheck(), {0: {"run_time": 26.0, "idle_time": 8.0}, 10: {"run_time": 30.0, "idle_time": 12.0}, 11: {}})
+    assert hp.running(out[10]) and out[11]["power_el"] == 2600.0
+    for only in ({"run_time": 26.0}, {"idle_time": 8.0}):        # one counter alone could hold the pump still for ever
+        r = {**WORKS, **only}
+        check = hp.CompressorCheck()
+        check.read(r)
+        assert check.read({**r, **{k: v + 5 for k, v in only.items()}})["compressor"] is True
+
+
+def test_a_heater_works_without_the_compressor():
+    out = counts(hp.CompressorCheck(), {0: {"run_time": 80.0, "idle_time": 42.0}, 5: {"idle_time": 3.0}, 6: {}}, heater_buffer=True)
+    assert not hp.running(out[6]) and out[6]["power_el"] == 2600.0 and out[6]["power_heat"] == 0.0
+
+
+def test_the_pause_outlives_a_break_in_the_connection_and_a_restart():
+    check = hp.CompressorCheck()
+    counts(check, {0: {"run_time": 80.0, "idle_time": 42.0}, 5: {"idle_time": 3.0}, 6: {}})
+    lost = {k: None for k in (*WORKS, "run_time", "idle_time")}
+    assert check.read(lost) == lost                              # no data is no data, not a standing pump
+    check = hp.CompressorCheck(check.dump())
+    r = {**WORKS, "run_time": 80.0, "idle_time": 3.0}
+    assert not hp.running(check.read(r))
+    assert hp.running(check.read({**r, "run_time": 2.0, "idle_time": 25.0}))
+    assert hp.running(hp.CompressorCheck({"last": {"idle_time": "junk"}}).read(r)) and hp.running(hp.CompressorCheck(None).read(r))
+
+
+def test_a_pump_without_the_counters_is_left_as_it_is():
+    check = hp.CompressorCheck()
+    for r in (dict(WORKS), {**WORKS, "power_el": 2500.0}, {"power_el": 2500.0}, {}):
+        assert check.read(r) == r
 
 
 # ── daily book-keeping ──
