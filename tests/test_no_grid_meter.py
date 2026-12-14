@@ -144,6 +144,39 @@ def test_a_day_with_production_only_has_no_shares():
         assert kpi[key] is None, key
 
 
+def _cycle(monkeypatch, **counted):
+    """One pass of the coordinator over a day that already has `counted` in the ledger."""
+    async def nothing(*_a, **_k):
+        return None
+
+    now = datetime(2026, 12, 14, 10, 0)
+    monkeypatch.setattr(co, "dt_util", types.SimpleNamespace(now=lambda: now))
+    c = _coordinator({}, {})
+    c.ledger = el.EnergyLedger(None, "test")
+    c.ledger.reconcile(_DAY, counted, buy_price=1.0, sell_price=0.5, is_peak=False, elapsed_min=600, battery=False)
+    c.ledger.async_load = c.ledger.async_save = nothing
+    c._ledger_backfilled, c._reconcile_ts, c.pv_calibration = True, time.monotonic(), None
+    c._battery_capacity_kwh = lambda: 0.0
+    c._note_morning_forecast = c._note_plan_full_time = lambda *_a: None
+    c.license_manager = types.SimpleNamespace(has_feature=lambda _f: False)
+    data = {}
+    asyncio.run(c._async_update_ledger({}, data))
+    return data
+
+
+def test_production_without_a_meter_does_not_stop_the_figures_of_the_day(monkeypatch):
+    """A neighbour's Growatt, 14.12.2026 09:45: from 0.05 kWh on "bilans dnia" was gone and the log filled up."""
+    data = _cycle(monkeypatch, pv=0.5)
+    assert data["energy_today"]["pv_kwh"] == 0.5
+    assert "energy_net_balance_today" in data and data["energy_net_balance_today"] is None
+    assert data["load_pv_to_home_kwh"] is None                   # the figures after the balance are there too
+
+
+def test_the_balance_of_a_day_with_a_meter(monkeypatch):
+    data = _cycle(monkeypatch, pv=12.4, **{"import": 20.0, "export": 4.4})
+    assert data["energy_net_balance_today"] == pytest.approx(4.4 * 0.5 - 20.0)
+
+
 def test_the_same_day_with_a_meter_is_counted_as_before():
     kpi = el.EnergyLedger.summarise(_counted(pv=12.4, **{"import": 20.0, "export": 4.4}))
     assert (kpi["load_kwh"], kpi["export_kwh"], kpi["pv_to_home_kwh"]) == (28.0, 4.4, 12.4)

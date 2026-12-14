@@ -1094,10 +1094,12 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         data["energy_today"] = kpi
         data["hems_score"] = score["score"]
         data["hems_score_details"] = {**score, "kpi": kpi}
-        data["energy_import_cost_today"] = kpi["import_cost_pln"]
-        data["energy_export_revenue_today"] = kpi["export_revenue_pln"]
+        cost, revenue = kpi["import_cost_pln"], kpi["export_revenue_pln"]
+        data["energy_import_cost_today"] = cost
+        data["energy_export_revenue_today"] = revenue
         data["energy_savings_today"] = kpi["savings_pln"]
-        data["energy_net_balance_today"] = round(kpi["export_revenue_pln"] - kpi["import_cost_pln"], 2)
+        # Without a grid meter both are unknown, and so is the balance
+        data["energy_net_balance_today"] = None if cost is None or revenue is None else round(revenue - cost, 2)
         # Ledger-based values replace the older approximations
         data["goodwe_autarky_today"] = kpi["autarky_pct"] if kpi["autarky_pct"] is not None else 0.0
         data["goodwe_self_consumption_today"] = (
