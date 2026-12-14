@@ -481,7 +481,48 @@ def test_a_write_that_never_reached_the_pump_is_not_a_manual_change():
     assert w.by_hand(T0 + timedelta(minutes=12), "dhw", 47.0)
 
 
+def test_a_value_shown_once_is_not_yet_settled():
+    """Home Assistant shows the new value at once; a minute later the cloud still gives the old one."""
+    w = hp.Writer()
+    w.sent(T0, "dhw", 38.0, before=55.0)
+    assert not w.by_hand(T0, "dhw", 38.0) and not w.settled("dhw")
+    assert not w.by_hand(T0 + timedelta(minutes=6), "dhw", 55.0)
+    assert not w.by_hand(T0 + timedelta(minutes=7), "dhw", 38.0) and w.settled("dhw")
+    assert w.by_hand(T0 + timedelta(minutes=20), "dhw", 55.0)                   # now it is a choice
+
+
+def test_the_cloud_may_show_any_value_from_before_two_quick_writes():
+    w = hp.Writer()
+    w.sent(T0, "dhw", 40.0, before=43.0)
+    w.hurry("dhw")
+    ent = {"value": 40.0, "min": 20.0, "max": 60.0, "step": 1.0}
+    assert w.step(T0, "dhw", 46.0, ent) == 46.0                                 # a command of the household does not wait
+    w.sent(T0, "dhw", 46.0, before=40.0)
+    w = hp.Writer(w.dump())
+    late = T0 + timedelta(minutes=6)
+    assert not w.by_hand(late, "dhw", 43.0) and not w.by_hand(late, "dhw", 40.0)
+    assert w.by_hand(late, "dhw", 44.0)
+
+
 # ── settings ──
+
+def test_the_sun_has_its_own_temperature_and_threshold():
+    c = hp.settings({})["control"]
+    assert (c["dhw_pv"], c["dhw_boost"], c["pv_w"], c["pv_alone"]) == (55, 55, 2500, 5000)
+    c = hp.settings({"control": {"dhw_boost": 46, "pv_w": 6000}})["control"]    # saved before there were two of each
+    assert (c["dhw_pv"], c["pv_alone"]) == (46, 6000)
+    c = hp.settings({"control": {"dhw_boost": 46, "dhw_pv": 58, "pv_w": 6000, "pv_alone": 4000}})["control"]
+    assert (c["dhw_pv"], c["pv_alone"]) == (58, 4000)
+    cfg = hp.settings({"control": {"mode": "auto", "dhw_boost": 46, "dhw_pv": 58}})
+    assert plan(cfg=cfg, pv_boost=True)["dhw"] == 58 and plan(cfg=cfg, dhw_now=True)["dhw"] == 46
+
+
+def test_without_shifts_the_hour_changes_nothing():
+    cfg = hp.settings({"control": {"mode": "auto", "dhw_comfort": 0, "dhw_eco": 0}})
+    for hour in (3, 13):
+        p = plan(T0.replace(hour=hour), cfg=cfg, zone="flat")
+        assert p["key"] == "normal" and p["dhw"] == BASE["dhw"]
+
 
 def test_defaults_do_not_control_anything():
     cfg = hp.settings({})

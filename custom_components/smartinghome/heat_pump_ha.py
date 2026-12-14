@@ -110,6 +110,7 @@ class HeatPumpManager:
         self.base_role: str = ""                          # which entity the heating base belongs to
         self.hold: dict[str, datetime] = {}               # a change by hand: leave the channel alone until
         self.dhw_now: datetime | None = None              # "heat the water now" lasts at most until
+        self.boosted: float | None = None                 # its high temperature, which may still be in the pump
         self._seen: datetime | None = None                # the last moment with readings
         self._dhw_cold: datetime | None = None
         self._notified: dict[str, Any] = {}
@@ -211,13 +212,15 @@ class HeatPumpManager:
         self.base_role = str(raw.get("base_role") or "")
         self.hold = {k: t for k, v in (raw.get("hold") or {}).items() if k in _CHANNELS and (t := hp._parse(v))}
         self.dhw_now = hp._parse(raw.get("dhw_now"))
+        self.boosted = hp._num(raw.get("boosted"))
         self.log.extend(e for e in raw.get("log") or [] if isinstance(e, dict))
 
     def _data(self) -> dict[str, Any]:
         return {"book": self.book.dump(), "compressor": self.compressor.dump(), "writer": self.writer.dump(),
                 "base": self.base, "base_role": self.base_role,
                 "hold": {k: t.isoformat() for k, t in self.hold.items()},
-                "dhw_now": self.dhw_now.isoformat() if self.dhw_now else None, "log": list(self.log)}
+                "dhw_now": self.dhw_now.isoformat() if self.dhw_now else None, "boosted": self.boosted,
+                "log": list(self.log)}
 
     async def _save(self) -> None:
         try:
@@ -265,7 +268,7 @@ class HeatPumpManager:
         self.cfg = cfg
         self.book.factor = cfg["energy_factor"]
         ctl = cfg["control"]
-        self.pv_boost.start_w, self.pv_boost.hold = ctl["pv_w"], timedelta(minutes=ctl["pv_hold"])
+        self.pv_boost.hold = timedelta(minutes=ctl["pv_hold"])
         if self.enabled:
             await self._show_panel()
             self.ensure_entities()
@@ -339,7 +342,10 @@ class HeatPumpManager:
         pv_w, export_w = self._solar()
         self.book.tick(now, r, price=price["price"], pv_w=pv_w)
         boosting = self.pv_boost.on
-        surplus = pv_w if export_w is None else export_w + ((r.get("power_el") or 0.0) if boosting else 0.0)
+        # without a grid meter nobody knows what the house uses: the sun counts only when it gives more than it could
+        ctl, metered = self.cfg["control"], export_w is not None
+        self.pv_boost.start_w = ctl["pv_w"] if metered else ctl["pv_alone"]
+        surplus = export_w + ((r.get("power_el") or 0.0) if boosting else 0.0) if metered else pv_w
         boost = self.pv_boost.update(now, surplus)
 
         auto = self.cfg["control"]["mode"] == "auto" and self.cfg["control"]["allow"]
@@ -353,6 +359,11 @@ class HeatPumpManager:
         plan = None
         if state["key"] not in ("nodata", "off", "blocked", "fault"):
             plan = await self._control(now, r, controls, channels, price["zone"], boost, auto)
+        elif state["key"] == "off" and (self.dhw_now or self.boosted is not None):
+            await self._withdraw(now, controls, channels)
+        elif state["key"] == "off" and auto:
+            for ch in _CHANNELS:                          # nothing is sent, but the last choice must be known later
+                self._follow(now, ch, controls, channels, auto)
 
         day = self.book.day(now.date())
         alarms = self._alarms(now, r, faults, state, day)
@@ -378,45 +389,84 @@ class HeatPumpManager:
     async def _control(self, now: datetime, r: dict[str, Any], controls: dict[str, Any], channels: dict[str, str | None],
                        zone: str, boost: bool, auto: bool) -> dict[str, Any] | None:
         boost_c = self.cfg["control"]["dhw_boost"]
-        if self.dhw_now and (now >= self.dhw_now or (r.get("dhw") is not None and r["dhw"] >= boost_c - 1)):
-            self._say("Woda podgrzana" if now < self.dhw_now else "Koniec podgrzewania wody na żądanie (minął czas)")
-            self.dhw_now = None
+        if self.dhw_now and r.get("set_dhw_on") is False:
+            self._end_boost("Grzanie wody jest wyłączone — koniec podgrzewania na żądanie")
+        elif self.dhw_now and now >= self.dhw_now:
+            self._end_boost("Koniec podgrzewania wody na żądanie (minął czas)")
+        elif self.dhw_now and r.get("dhw") is not None and r["dhw"] >= boost_c - 1:
+            self._end_boost("Woda podgrzana")
         if not auto and not self.dhw_now:
             await self._give_back(now, controls, channels)
             return None
         active = [c for c in _CHANNELS if auto or c == "dhw"]
-        for ch in _CHANNELS:
-            if ch not in active or not channels[ch]:
-                continue
-            value = controls[channels[ch]]["value"]
-            if value is None:
-                continue
-            if self.base[ch] is None:
-                self.base[ch] = value
-                if ch == "heat":
-                    self.base_role = channels[ch] or ""
-            elif self.writer.by_hand(now, ch, value):
-                self.base[ch] = value
-                self.hold[ch] = now + timedelta(hours=self.cfg["control"]["hold_h"])
-                self.writer.forget(ch)
-                self._say(f"Ktoś zmienił nastawę ({_CHANNELS[ch]}) na {value:g} °C — automat zostawia ją "
-                          f"do {self.hold[ch]:%H:%M}")
+        for ch in active:
+            self._follow(now, ch, controls, channels, auto)
+        if not auto and not self.dhw_now:
+            await self._give_back(now, controls, channels)
+            return None
         self.hold = {k: t for k, t in self.hold.items() if t > now}
         plan = hp.plan(now, self.cfg, self.base, r, zone=zone if auto else "normal", pv_boost=boost and auto,
                        dhw_now=self.dhw_now is not None)
         for ch in active:
             role = channels[ch]
-            if not role or (ch in self.hold and not (ch == "dhw" and self.dhw_now)):
+            if not role:
                 continue
-            if ch == "dhw" and r.get("set_dhw_on") is False:
-                continue
-            target = plan[ch]
+            target, why = plan[ch], plan["reason"]
             if role == "set_heating_shift" and self.base["heat"] is not None:
                 target = min(max(self.base["heat"] + plan["d_heat"], -hp.MAX_SHIFT), hp.MAX_SHIFT)
-            await self._move(now, ch, controls[role], self.writer.step(now, ch, target, controls[role]), plan["reason"])
+            if ch in self.hold and not (ch == "dhw" and self.dhw_now):
+                target, why = self.base[ch], "Temperatura ustawiona ręcznie"    # only after heating on demand
+            elif ch == "dhw" and r.get("set_dhw_on") is False:
+                if self.boosted is None:
+                    continue
+                target, why = self.base[ch], "Temperatury ustawione przez domowników"
+            await self._move(now, ch, controls[role], self.writer.step(now, ch, target, controls[role]), why)
         if not auto:
             await self._give_back(now, controls, {**channels, "dhw": None})
         return plan
+
+    def _end_boost(self, text: str) -> None:
+        self.dhw_now = None
+        self.writer.hurry("dhw")
+        self._say(text)
+
+    def _follow(self, now: datetime, ch: str, controls: dict[str, Any], channels: dict[str, str | None], auto: bool) -> None:
+        """What the household wants: the set-point found at the pump, and every change made there later."""
+        role = channels[ch]
+        value = controls[role]["value"] if role else None
+        if value is None:
+            return
+        if self.base[ch] is None or self.writer.value(ch) is None:
+            if self.base[ch] is None:
+                self.base[ch] = value
+                if ch == "heat":
+                    self.base_role = role or ""
+            self.writer.stands(now, ch, value)
+        elif self.writer.by_hand(now, ch, value):
+            self.base[ch] = value
+            self.writer.stands(now, ch, value)
+            text = f"Ktoś zmienił nastawę ({_CHANNELS[ch]}) na {value:g} °C"
+            if ch == "dhw":
+                self.boosted = None
+                if self.dhw_now:
+                    self.dhw_now = None
+                    text += " — koniec podgrzewania na żądanie"
+            if auto:
+                self.hold[ch] = now + timedelta(hours=self.cfg["control"]["hold_h"])
+                text += f" — automat zostawia ją do {self.hold[ch]:%H:%M}"
+            self._say(text)
+        elif ch == "dhw" and not self.dhw_now and self.writer.settled(ch) and self.writer.value(ch) != self.boosted:
+            self.boosted = None
+
+    async def _withdraw(self, now: datetime, controls: dict[str, Any], channels: dict[str, str | None]) -> None:
+        """The pump was switched off during the heating on demand: its high temperature must not wait there."""
+        if self.dhw_now:
+            self._end_boost("Pompa jest wyłączona — koniec podgrzewania wody na żądanie")
+        self._follow(now, "dhw", controls, channels, False)
+        role = channels["dhw"]
+        if self.boosted is not None and role:
+            await self._move(now, "dhw", controls[role], self.writer.step(now, "dhw", self.base["dhw"], controls[role]),
+                             "Temperatury ustawione przez domowników")
 
     async def _move(self, now: datetime, ch: str, ctl: dict[str, Any], value: float | None, why: str) -> None:
         if value is None:
@@ -424,6 +474,8 @@ class HeatPumpManager:
         before = ctl["value"]
         # counted as sent also when it fails: the next try comes after the usual pause, not every 30 s
         self.writer.sent(now, ch, value, before)
+        if ch == "dhw" and self.dhw_now:
+            self.boosted = value
         try:
             await self._call(*hp.call_for(ctl, value))
         except Exception as err:  # noqa: BLE001
@@ -433,28 +485,36 @@ class HeatPumpManager:
         self._say(f"{_CHANNELS[ch].capitalize()}: {before:g} → {value:g} °C. {why}")
 
     async def _give_back(self, now: datetime, controls: dict[str, Any], channels: dict[str, str | None]) -> None:
-        """The automatic work is over: the pump gets back what the household had set."""
+        """The automatic work is over: the pump gets back what the household had set. Repeated until it is there."""
         for ch, role in channels.items():
             base = self.base[ch]
             if base is None or not role or (ch == "heat" and role != self.base_role):
                 continue
-            ctl = controls[role]
-            if ctl["value"] is None:
-                continue                                  # no connection now — try again in the next round
-            coming = self.writer.on_the_way(now, ch)
-            value = ctl["value"] if coming is None else coming
-            if not self.writer.by_hand(now, ch, ctl["value"]) and abs(value - base) >= (ctl.get("step") or 1.0) / 2:
-                self.writer.forget(ch)
-                try:
-                    await self._call(*hp.call_for(ctl, base))
-                except Exception as err:  # noqa: BLE001
-                    _LOGGER.warning("Heat pump: giving the set-point back failed: %s", err)
-                    continue
-                self._say(f"{_CHANNELS[ch].capitalize()}: z powrotem {base:g} °C")
-                ctl["value"] = base
-            self.base[ch] = None
             self.hold.pop(ch, None)
+            ctl = controls[role]
+            value, last, half = ctl["value"], self.writer.value(ch), (ctl.get("step") or 1.0) / 2
+            if value is None:
+                continue                                  # no connection now — try again in the next round
+            if not self.writer.by_hand(now, ch, value):
+                ours, there = last is not None and abs(last - base) < half, abs(value - base) < half
+                if ours and not self.writer.settled(ch) and (there or self.writer.paused(now, ch)):
+                    continue                              # on its way
+                if ours and not there and self.writer.tries(ch) >= hp.WRITE_TRIES:
+                    self._say(f"Pompa nie przyjęła nastawy {base:g} °C ({_CHANNELS[ch]}) — ustaw ją na sterowniku")
+                elif not there or not (ours or last is None):
+                    self.writer.sent(now, ch, base, value)
+                    try:
+                        await self._call(*hp.call_for(ctl, base))
+                    except Exception as err:  # noqa: BLE001
+                        _LOGGER.warning("Heat pump: giving the set-point back failed: %s", err)
+                        continue
+                    self._say(f"{_CHANNELS[ch].capitalize()}: z powrotem {base:g} °C")
+                    ctl["value"] = base
+                    continue
+            self.base[ch] = None
             self.writer.forget(ch)
+            if ch == "dhw":
+                self.boosted = None
 
     def _say(self, text: str) -> None:
         self.log.append({"t": self._now().isoformat(timespec="seconds"), "text": text})
@@ -536,12 +596,10 @@ class HeatPumpManager:
                 if self.snapshot["r"].get("set_dhw_on") is False or self.snapshot["r"].get("set_power") is False:
                     raise ValueError("Najpierw włącz pompę i grzanie wody")
                 self.dhw_now = now + DHW_NOW_MAX
-                self.writer.forget("dhw")
+                self.writer.hurry("dhw")
                 self._say(f"Podgrzewanie wody do {self.cfg['control']['dhw_boost']:g} °C na żądanie")
             elif self.dhw_now:
-                self.dhw_now = None
-                self._say("Podgrzewanie wody na żądanie przerwane")
-                self.writer.forget("dhw")
+                self._end_boost("Podgrzewanie wody na żądanie przerwane")
         elif action == "mode":
             mode = msg.get("mode")
             if mode not in ("off", "auto"):
@@ -586,8 +644,10 @@ class HeatPumpManager:
             if ch == "heat":
                 self.base_role = role
             self.hold.pop(ch, None)
-            self.writer.forget(ch)
+            self.writer.hurry(ch)
             self._say(f"Nowa temperatura domowników ({_CHANNELS[ch]}): {float(value):g} °C")
+            if ch == "dhw" and self.dhw_now:
+                self._end_boost("Koniec podgrzewania wody na żądanie")
             return
         if ch == "dhw" and self.dhw_now:
             self.dhw_now = None
@@ -596,8 +656,11 @@ class HeatPumpManager:
         except Exception as err:  # noqa: BLE001
             raise ValueError(f"Pompa nie przyjęła zmiany: {err}") from err
         if ch:
-            self.base[ch] = None
-            self.writer.forget(ch)
+            # kept until the pump shows it: the cloud loses a command now and then
+            self.base[ch] = float(value)
+            if ch == "heat":
+                self.base_role = role
+            self.writer.sent(now, ch, float(value), ctl["value"])
         shown = {True: "włączone", False: "wyłączone"}.get(value, value) if isinstance(value, bool) else value
         self._say(f"{hp.ROLES[role][0]}: {shown}")
 

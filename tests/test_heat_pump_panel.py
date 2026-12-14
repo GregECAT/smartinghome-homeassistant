@@ -184,3 +184,30 @@ def test_the_panel_sends_only_commands_the_module_knows():
 def test_the_bars_have_a_table_beside_them():
     html = _html(_running(), "energy")
     assert html.count("<rect") > 3 and "<details" in html and "<table" in html
+
+
+def test_the_panel_says_when_the_sun_heats_the_water():
+    h = House(settings={"control": {**AUTO["control"], "dhw_boost": 46, "dhw_pv": 58}}, tariff="G11")
+    h.pv = (1200.0, None)
+    h.tick()
+    text = re.sub(r"<[^>]+>", "", _html(h.m.ws_payload(True)))
+    assert "od 5,0 kW z dachu" in text and "woda do 58 °C" in text and "Podgrzej wodę teraz do 46 °C" in text
+    h.pv = (3200.0, 900.0)
+    h.tick(1)
+    text = re.sub(r"<[^>]+>", "", _html(h.m.ws_payload(True)))
+    assert "Nadwyżka ze słońca (od 2,5 kW oddawanych do sieci)" in text
+
+
+def test_the_panel_does_not_promise_shifts_that_are_switched_off():
+    h = House(settings={"control": {**AUTO["control"], "dhw_comfort": 0, "dhw_eco": 0}}, tariff="G11")
+    h.tick()
+    text = re.sub(r"<[^>]+>", "", _html(h.m.ws_payload(True)))
+    assert "Przez całą dobę woda ma temperaturę ustawioną przez domowników" in text and "woda 0 °C" not in text
+
+
+def test_every_number_of_the_automatic_work_has_a_field():
+    h = House(settings=AUTO)
+    h.tick()
+    html = _html(h.m.ws_payload(True), view="settings")
+    for key in hha.hp.CONTROL_RANGES:
+        assert f'name="c_{key}"' in html, key

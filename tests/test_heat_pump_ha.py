@@ -242,12 +242,198 @@ def test_hot_water_now_can_be_called_off_and_never_lasts_for_ever():
     assert h.states[DHW].state == "45.0"
 
 
-def test_sun_surplus_stores_heat():
+@pytest.mark.parametrize("settings", [AUTO, ALLOW])
+def test_a_change_at_the_pump_ends_the_heating_on_demand(settings):
+    h = House(settings=settings, tariff="G11")
+    h.tick()
+    h.command("dhw_now", on=True)
+    h.tick(9)
+    h.set(DHW, "46.0")
+    for _ in range(30):
+        s = h.tick(2)
+        assert h.states[DHW].state == "46.0" and not s["dhw_now"]
+    assert any("46 °C" in e["text"] and "podgrzewania" in e["text"] for e in h.m.log)
+
+
+def test_a_temperature_set_in_the_panel_ends_the_heating_on_demand():
+    h = House(settings=AUTO)
+    h.tick()
+    h.command("dhw_now", on=True)
+    h.command("set", role="set_dhw_temp", value=42)
+    assert not h.m.snapshot["dhw_now"] and float(h.states[DHW].state) < 46
+
+
+def test_the_heating_on_demand_never_leaves_its_temperature_behind():
     h = House(settings=AUTO, tariff="G11")
-    h.pv = (6000.0, 4000.0)                                       # PV, export
+    h.tick()
+    h.tick(10)
+    h.set(DHW, "40.0")                                            # by hand: the automatic work keeps off for 6 hours
+    h.tick(1)
+    for end in ("call it off", "warm", "time"):
+        h.command("dhw_now", on=True)
+        assert h.states[DHW].state == "55.0"
+        if end == "call it off":
+            h.command("dhw_now", on=False)
+        elif end == "warm":
+            h.tick(20)
+            h.set("sensor.tech_temperatura_c_w_u_current_temperature", "54.5")
+            h.tick(1)
+            h.set("sensor.tech_temperatura_c_w_u_current_temperature", "44.0")
+        else:
+            h.tick(200)
+        assert h.states[DHW].state == "40.0" and h.m.snapshot["base"]["dhw"] == 40.0, end
+        h.tick(6)
+
+
+def test_the_pump_switched_off_ends_the_heating_on_demand():
+    for settings in (AUTO, ALLOW):
+        h = House(settings=settings)
+        h.tick()
+        h.command("dhw_now", on=True)
+        h.set("switch.tech_praca", "off")
+        s = h.tick(5)
+        assert h.states[DHW].state == "45.0" and not s["dhw_now"]
+        n = len(h.calls)
+        h.tick(60)
+        assert len(h.calls) == n
+
+
+def test_the_hot_water_switched_off_ends_the_heating_on_demand():
+    h = House(settings=AUTO)
+    h.tick()
+    h.command("dhw_now", on=True)
+    h.set("switch.tech_cwu", "off")
+    s = h.tick(5)
+    assert h.states[DHW].state == "45.0" and not s["dhw_now"]
+
+
+def test_an_old_value_from_a_late_cloud_is_not_a_choice_of_the_household():
+    h = House(settings=AUTO, tariff="G11")
+    h.tick()
+    h.command("dhw_now", on=True)
+    h.tick(20)
+    h.command("dhw_now", on=False)
+    wanted = h.states[DHW].state
+    h.tick(0.5)
+    h.set(DHW, "55.0")                                            # the cloud still has the old one, or lost the new
+    for _ in range(12):
+        s = h.tick(1)
+    assert s["base"]["dhw"] == 45.0 and not s["hold"]
+    h.tick(5)
+    assert h.states[DHW].state == wanted                          # sent once more
+
+
+def test_the_high_temperature_is_taken_back_until_the_pump_accepts_it():
+    h = House(settings=ALLOW)
+    h.tick()
+    h.command("dhw_now", on=True)
+    h.tick(20)
+    h.command("dhw_now", on=False)
+    h.set(DHW, "55.0")
+    h.command("dhw_now", on=True)                                 # 55 °C is not what the household had
+    h.tick(1)
+    h.command("dhw_now", on=False)
+    h.set(DHW, "55.0")
+    h.tick(6)
+    assert h.states[DHW].state == "55.0"
+    h.tick(10)
+    assert h.states[DHW].state == "45.0"
+    h.tick(6)
+    h.set(DHW, "50.0")                                            # settled: from now on the pump is left alone
+    n = len(h.calls)
+    h.tick(60)
+    assert len(h.calls) == n and h.m.base["dhw"] is None
+
+
+def test_a_pump_that_takes_no_commands_is_not_asked_for_ever():
+    h = House(settings=ALLOW)
+    h.tick()
+    h.command("dhw_now", on=True)
+    h.tick(6)
+    h.set(DHW, "55.0")
+
+    async def deaf(*_a):
+        h.calls.append(_a)
+    h.m._call = deaf
+    h.command("dhw_now", on=False)
+    for _ in range(300):
+        h.tick(1)
+    n = len(h.calls)
+    h.tick(60)
+    assert 10 <= n <= 13 and len(h.calls) == n and "nie przyj" in h.m.log[-1]["text"]
+
+
+def test_a_temperature_set_in_the_panel_reaches_the_pump():
+    h = House(settings=ALLOW)
+    h.tick()
+    h.command("set", role="set_dhw_temp", value=48)
+    h.set(DHW, "45.0")                                            # the cloud lost it
+    h.tick(16)
+    assert h.states[DHW].state == "48.0"
+    h.tick(6)
+    h.set(DHW, "43.0")
+    h.tick(30)
+    assert h.states[DHW].state == "43.0"
+
+
+def test_a_change_at_the_pump_is_respected_also_when_nothing_was_sent_before():
+    h = House(settings={"control": {**AUTO["control"], "dhw_comfort": 0, "dhw_eco": 0}}, tariff="G11")
+    h.tick()
+    h.set(DHW, "50.0")
+    h.tick(1)
+    h.tick(30)
+    assert h.calls == [] and h.m.snapshot["base"]["dhw"] == 50.0
+    h.set(DHW, "43.0")                                            # and once more, during the pause
+    h.tick(30)
+    assert h.calls == [] and h.m.snapshot["base"]["dhw"] == 43.0
+
+
+def test_the_last_choice_counts_also_when_the_pump_was_off():
+    h = House(settings={"control": {**AUTO["control"], "dhw_comfort": 0, "dhw_eco": 0}}, tariff="G11")
+    h.tick()
+    h.set("switch.tech_praca", "off")
+    h.tick(1)
+    h.set(DHW, "48.0")                                            # at the pump
+    h.tick(30)
+    h.command("set", role="set_dhw_temp", value=41)               # and later in the panel
+    h.tick(30)
+    assert h.calls == []
+    h.set("switch.tech_praca", "on")
+    h.tick(1)
+    assert h.states[DHW].state == "41.0" and h.m.snapshot["base"]["dhw"] == 41.0
+
+
+SUN = {"control": {**AUTO["control"], "dhw_boost": 46, "dhw_pv": 58}}
+
+
+@pytest.mark.parametrize(("pv", "export", "stores"), [
+    (6000.0, 4000.0, True), (6000.0, 2000.0, False),              # a grid meter: only what the house does not use
+    (4900.0, None, False), (5100.0, None, True),                  # without one: more than the house could ever use
+    (None, None, False),
+])
+def test_only_a_surplus_of_the_sun_stores_heat(pv, export, stores):
+    h = House(settings=SUN, tariff="G11")
+    h.pv = (pv, export)
     for _ in range(40):
         s = h.tick(0.5)
-    assert s["plan"]["key"] == "pv" and h.states[DHW].state == "55.0"
+    assert (s["plan"]["key"] == "pv") is stores and (h.states[DHW].state == "58.0") is stores
+
+
+def test_the_heat_taken_by_the_pump_does_not_end_the_surplus():
+    h = House(settings=SUN, tariff="G11")
+    h.pv = (6000.0, 4000.0)
+    for _ in range(40):
+        h.tick(0.5)
+    h.set("binary_sensor.tech_sprezarka", "on")
+    h.set("sensor.tech_moc_elektryczna", "2.4")
+    h.pv = (6000.0, 1600.0)
+    for _ in range(60):
+        s = h.tick(0.5)
+    assert s["plan"]["key"] == "pv"
+    h.pv = (3000.0, 0.0)
+    for _ in range(60):
+        s = h.tick(0.5)
+    assert s["plan"]["key"] != "pv" and float(h.states[DHW].state) < 50
 
 
 def test_a_failed_command_is_reported_not_hidden():

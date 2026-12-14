@@ -294,8 +294,11 @@ MAX_SHIFT = 5.0
 
 CONTROL_RANGES: dict[str, tuple[float, float, float]] = {   # default, from, to
     "dhw_comfort": (3, 0, 10), "dhw_eco": (-4, -10, 0), "dhw_boost": (55, 40, 60), "dhw_min": (38, 30, 50),
+    "dhw_pv": (55, 40, 60),                 # with a surplus of the sun
     "heat_cheap": (2, 0, MAX_SHIFT), "heat_dear": (-2, -MAX_SHIFT, 0), "heat_pv": (3, 0, MAX_SHIFT),
-    "pv_w": (2500, 500, 20000), "pv_hold": (15, 5, 60), "day_from": (11, 0, 23), "day_to": (15, 1, 24),
+    # the surplus itself, or — when nothing measures the grid — the whole PV power: more than the house can use
+    "pv_w": (2500, 500, 20000), "pv_alone": (5000, 1000, 50000), "pv_hold": (15, 5, 60),
+    "day_from": (11, 0, 23), "day_to": (15, 1, 24),
     "legionella_day": (6, 0, 6), "legionella_hour": (13, 0, 23), "legionella_temp": (60, 55, 60),
     "frost": (-7, -20, 5), "hold_h": (6, 1, 48),
 }
@@ -310,6 +313,8 @@ def settings(raw: dict[str, Any] | None) -> dict[str, Any]:
         "mode": "auto" if ctl.get("mode") == "auto" else "off",
         "legionella": ctl.get("legionella") is True,
     }
+    # saved before 1.124.5, when one value served both
+    ctl = {"dhw_pv": ctl.get("dhw_boost"), "pv_alone": max(_num(ctl.get("pv_w")) or 0, 5000), **ctl}
     for key, (default, low, high) in CONTROL_RANGES.items():
         value = _num(ctl.get(key))
         control[key] = min(max(default if value is None else value, low), high)
@@ -635,13 +640,16 @@ def plan(now: datetime, cfg: dict[str, Any], base: dict[str, float | None], r: d
     dhw, heat = base.get("dhw"), base.get("heat")
     if pv_boost:
         key, reason = "pv", "Słońce daje nadwyżkę — pompa magazynuje ciepło"
-        d_dhw, d_heat, dhw_abs = 0.0, c["heat_pv"], c["dhw_boost"]
+        d_dhw, d_heat, dhw_abs = 0.0, c["heat_pv"], c["dhw_pv"]
     elif zone == "cheap":
         key, reason = "cheap", "Tania strefa taryfy — grzejemy na zapas"
         d_dhw, d_heat, dhw_abs = c["dhw_comfort"], c["heat_cheap"], None
     elif zone == "dear":
         key, reason = "dear", "Droga strefa taryfy — grzanie może poczekać"
         d_dhw, d_heat, dhw_abs = c["dhw_eco"], c["heat_dear"], None
+    elif zone == "flat" and not c["dhw_comfort"] and not c["dhw_eco"]:
+        key, reason = "normal", "Temperatury ustawione przez domowników"
+        d_dhw, d_heat, dhw_abs = 0.0, 0.0, None
     elif zone == "flat" and c["day_from"] <= now.hour < c["day_to"]:
         key, reason = "day", "Najcieplejsza część dnia — pompa grzeje wodę najtaniej"
         d_dhw, d_heat, dhw_abs = c["dhw_comfort"], 0.0, None
@@ -760,20 +768,30 @@ def tariff_now(meter: dict[str, Any], now: datetime) -> dict[str, Any]:
 
 WRITE_PAUSE = timedelta(minutes=15)     # between two automatic changes of one set-point
 WRITE_GRACE = timedelta(minutes=5)      # a cloud needs a moment to show the new value
+WRITE_TRIES = 12                        # a set-point given back to the pump is sent again for about 3 hours
 
 
 class Writer:
-    """Which set-points are worth sending, and whether somebody changed one by hand."""
+    """Which set-points are worth sending, and whether somebody changed one by hand.
+
+    Home Assistant shows a new value at once, then the cloud of the pump gives the old one back for a few minutes, and
+    now and then the command is lost. So the values from before the write (`old`) are no sign of a manual change until
+    the new one has settled: is still there WRITE_GRACE after it was sent.
+    """
 
     def __init__(self, saved: dict[str, Any] | None = None) -> None:
-        self._sent: dict[str, tuple[datetime, float, float | None]] = {}
+        self._last: dict[str, dict[str, Any]] = {}
+        self._hurry: set[str] = set()
         for role, item in (saved if isinstance(saved, dict) else {}).items():
             when = _parse(item.get("t")) if isinstance(item, dict) else None
             if when and _num(item.get("value")) is not None:
-                self._sent[role] = (when, float(item["value"]), _num(item.get("before")))
+                old = item["old"] if isinstance(item.get("old"), list) else [item.get("before")]     # before 1.124.5
+                old = [v for v in map(_num, old) if v is not None]
+                self._last[role] = {"t": when, "value": float(item["value"]), "old": old,
+                                    "settled": item.get("settled", not old) is True, "tries": int(_num(item.get("tries")) or 1)}
 
     def dump(self) -> dict[str, Any]:
-        return {role: {"t": t.isoformat(), "value": v, "before": b} for role, (t, v, b) in self._sent.items()}
+        return {role: {**e, "t": e["t"].isoformat()} for role, e in self._last.items()}
 
     def step(self, now: datetime, role: str, target: float | None, ent: dict[str, Any]) -> float | None:
         """The value to send now, or None. `ent` — value, min, max and step of the entity."""
@@ -786,34 +804,52 @@ class Writer:
             value = max(value, low)
         if high is not None:
             value = min(value, high)
-        if abs(value - ent["value"]) < step / 2:
-            return None
-        if role in self._sent and now - self._sent[role][0] < WRITE_PAUSE:
+        if abs(value - ent["value"]) < step / 2 or self.paused(now, role):
             return None
         return value
 
+    def paused(self, now: datetime, role: str) -> bool:
+        return role in self._last and role not in self._hurry and now - self._last[role]["t"] < WRITE_PAUSE
+
+    def hurry(self, role: str) -> None:
+        """A command of the household: the next change does not wait for the end of the pause."""
+        self._hurry.add(role)
+
+    def stands(self, now: datetime, role: str, value: float) -> None:
+        """The set-point found at the pump or chosen there: any other value will be somebody's choice."""
+        self._last[role] = {"t": now - WRITE_PAUSE, "value": value, "old": [], "settled": True, "tries": 0}
+        self._hurry.discard(role)
+
     def sent(self, now: datetime, role: str, value: float, before: float | None = None) -> None:
-        self._sent[role] = (now, value, before)
+        last = self._last.get(role)
+        again = last is not None and abs(last["value"] - value) < 0.25
+        old = {before, *([] if last is None else [last["value"], *last["old"]])}
+        self._last[role] = {"t": now, "value": value, "old": [v for v in old if v is not None and abs(v - value) >= 0.25],
+                            "settled": False, "tries": last["tries"] + 1 if again else 1}
+        self._hurry.discard(role)
 
     def by_hand(self, now: datetime, role: str, value: float | None) -> bool:
         """The set-point is neither what was sent nor what it had been before: somebody changed it."""
-        if role not in self._sent or value is None:
+        last = self._last.get(role)
+        if last is None or value is None:
             return False
-        when, target, before = self._sent[role]
-        if abs(value - target) < 0.25:
-            self._sent[role] = (when, target, None)     # it arrived — from now on any other value is a choice
-            return False
-        if now - when < WRITE_GRACE:
-            return False
-        return before is None or abs(value - before) >= 0.25
+        same, late = abs(value - last["value"]) < 0.25, now - last["t"] >= WRITE_GRACE
+        if same and late:
+            last.update(old=[], settled=True)
+        return not same and late and all(abs(value - v) >= 0.25 for v in last["old"])
 
-    def on_the_way(self, now: datetime, role: str) -> float | None:
-        """A value sent a moment ago: the pump may take it even though it still shows the old one."""
-        when, value, _before = self._sent.get(role, (None, None, None))
-        return value if when is not None and now - when < WRITE_GRACE else None
+    def settled(self, role: str) -> bool:
+        return role not in self._last or self._last[role]["settled"]
+
+    def value(self, role: str) -> float | None:
+        return self._last[role]["value"] if role in self._last else None
+
+    def tries(self, role: str) -> int:
+        return self._last[role]["tries"] if role in self._last else 0
 
     def forget(self, role: str) -> None:
-        self._sent.pop(role, None)
+        self._last.pop(role, None)
+        self._hurry.discard(role)
 
 
 # ── alarms ────────────────────────────────────────────────────────────────────

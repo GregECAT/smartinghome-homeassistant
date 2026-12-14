@@ -43,7 +43,8 @@ const CONTROL_FIELDS = [
   ["Ciepła woda", [
     ["dhw_comfort", "Podniesienie w dobrej porze", "°C", "tania strefa albo ciepła część dnia"],
     ["dhw_eco", "Obniżka w drogiej porze", "°C", "liczba ujemna"],
-    ["dhw_boost", "Podgrzewanie na żądanie i ze słońca", "°C", "do tej temperatury"],
+    ["dhw_boost", "Podgrzewanie na żądanie", "°C", "do tej temperatury"],
+    ["dhw_pv", "Podgrzewanie z nadwyżki słońca", "°C", "do tej temperatury"],
     ["dhw_min", "Bez obniżki poniżej", "°C", "chłodniejsza woda grzeje się zawsze"],
   ]],
   ["Ogrzewanie", [
@@ -53,7 +54,8 @@ const CONTROL_FIELDS = [
     ["frost", "Bez obniżek od mrozu", "°C", "na zewnątrz"],
   ]],
   ["Słońce i godziny", [
-    ["pv_w", "Nadwyżka, od której grzejemy", "W", "bez licznika sieci: cała moc z dachu"],
+    ["pv_w", "Nadwyżka, od której grzejemy", "W", "moc oddawana do sieci, gdy jest licznik sieci"],
+    ["pv_alone", "Moc z dachu, od której grzejemy", "W", "gdy nie ma licznika sieci; więcej, niż dom może zużyć"],
     ["pv_hold", "Nadwyżka musi trwać", "min", ""],
     ["day_from", "Ciepła część dnia od", "godz.", "przy jednej cenie prądu"],
     ["day_to", "Ciepła część dnia do", "godz.", ""],
@@ -699,10 +701,12 @@ class SmartingHomeHeatPumpPanel extends HTMLElement {
       }
     }
     const li = [];
-    if (p.zone === "flat" || !p.zone) li.push(`<li><b>${num(c.day_from, 0)}:00–${num(c.day_to, 0)}:00</b> woda ${w(c.dhw_comfort)} °C, bo przy cieplejszym powietrzu pompa zużywa mniej prądu; w pozostałych godzinach ${w(c.dhw_eco)} °C</li>`);
+    if ((p.zone === "flat" || !p.zone) && !c.dhw_comfort && !c.dhw_eco) li.push("<li><b>Przez całą dobę</b> woda ma temperaturę ustawioną przez domowników</li>");
+    else if (p.zone === "flat" || !p.zone) li.push(`<li><b>${num(c.day_from, 0)}:00–${num(c.day_to, 0)}:00</b> woda ${w(c.dhw_comfort)} °C, bo przy cieplejszym powietrzu pompa zużywa mniej prądu; w pozostałych godzinach ${w(c.dhw_eco)} °C</li>`);
     else li.push(`<li><b>Tania strefa:</b> woda ${w(c.dhw_comfort)} °C${heat ? `, ogrzewanie ${w(c.heat_cheap)} °C` : ""}</li>`,
       `<li><b>Droga strefa:</b> woda ${w(c.dhw_eco)} °C${heat ? `, ogrzewanie ${w(c.heat_dear)} °C` : ""}</li>`);
-    if (sun) li.push(`<li><b>Dużo słońca</b> (od ${kw(c.pv_w)}): woda do ${num(c.dhw_boost, 0)} °C${heat ? `, ogrzewanie ${w(c.heat_pv)} °C` : ""}</li>`);
+    const metered = (s.solar || {}).export_w != null;
+    if (sun) li.push(`<li><b>${metered ? "Nadwyżka ze słońca" : "Dużo słońca"}</b> (od ${kw(metered ? c.pv_w : c.pv_alone)} ${metered ? "oddawanych do sieci" : "z dachu, bo bez licznika sieci nie widać nadwyżki"}): woda do ${num(c.dhw_pv, 0)} °C${heat ? `, ogrzewanie ${w(c.heat_pv)} °C` : ""}</li>`);
     if (c.legionella) li.push(`<li><b>Dezynfekcja:</b> ${WEEK[c.legionella_day]}, godz. ${num(c.legionella_hour, 0)}, woda ${num(c.legionella_temp, 0)} °C</li>`);
     html += `<h4>Co robi</h4><ul class="plain">${li.join("")}</ul>
       <div class="hint">Zmiany liczą się od temperatur ustawionych przez domowników. Automat nie zatrzymuje sprężarki, a po wyłączeniu oddaje pompie jej wcześniejsze nastawy.${s.heat_note && s.controls && s.controls.set_heating_temp ? " Ogrzewania teraz nie rusza, bo pompa liczy je z krzywej grzewczej." : ""}</div>`;
