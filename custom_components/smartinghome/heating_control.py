@@ -72,8 +72,10 @@ RETRY_SAFETY_S = 30.0
 
 # pump
 # dhw_fire_min_pct: a charge already running goes on down to this many points below the threshold (the tank itself
-# draws the buffer a little) — no on / off around the threshold
+# draws the buffer a little) — no on / off around the threshold; dhw_fire_stop_pct replaces it when set
 DHW_FIRE_HYST_PCT = 5.0
+# dhw_fire_cold_c: a cold tank charging without waiting goes on this far past the limit before the buffer decides
+DHW_FIRE_COLD_HYST_K = 5.0
 PUMP_MIN_ON_S = 300.0
 PUMP_MIN_OFF_S = 300.0
 VALVE_PARK_AFTER_S = 120.0   # the CH pump off this long → close the mixing valve (no gravity flow to the radiators)
@@ -1026,6 +1028,9 @@ class HeatingController:
             return DhwPlan(source_c=plan.source_c, reason=self._bf_hold)
         wait = self._dhw_fire_wait(inp, charging)
         if wait is not None and plan.want and not plan.force:
+            if self._dhw_fire_cold(inp, charging):
+                plan.reason += " — CWU zimna, bez czekania na bufor"
+                return plan
             self.dhw_charging = False
             return DhwPlan(source_c=plan.source_c, buffer_wait=wait,
                            reason=f"przy paleniu CWU czeka, aż bufor naładuje się do {wait:.0f} % "
@@ -1040,14 +1045,24 @@ class HeatingController:
     def _dhw_fire_wait(self, inp: ControlInput, charging: bool) -> float | None:
         """dhw_fire_min_pct: while a fire burns, the tank waits until the buffer holds that much — the boiler's heat
         goes into the buffer first and the tank takes it once the buffer is nearly full (bobrek 9.12.2026: the tank
-        charged from a 30 % buffer during the fire). A charge that runs goes on down to DHW_FIRE_HYST_PCT below.
-        No hold without a fire, with the fire unknown or without a buffer reading. Returns the threshold while the
-        tank waits, else None."""
+        charged from a 30 % buffer during the fire). A charge that runs goes on down to dhw_fire_stop_pct, without
+        it DHW_FIRE_HYST_PCT below (bobrek 17.12.2026: from 95 % the charge ended at 90 % after 5–10 min, the tank
+        barely warmer). No hold without a fire, with the fire unknown or without a buffer reading. Returns the
+        threshold while the tank waits, else None."""
         lim = self.cfg.get("dhw_fire_min_pct")
         if not lim or inp.firing is not True or inp.buffer_pct is None:
             return None
-        need = lim - DHW_FIRE_HYST_PCT if charging else lim
+        need = (self.cfg.get("dhw_fire_stop_pct") or lim - DHW_FIRE_HYST_PCT) if charging else lim
         return None if inp.buffer_pct >= need else float(lim)
+
+    def _dhw_fire_cold(self, inp: ControlInput, charging: bool) -> bool:
+        """dhw_fire_cold_c: a tank colder than that charges during a fire without waiting for the buffer (bobrek
+        14.12.2026: the tank at 30 °C, the fire never took the buffer past 91 %) — a charge that runs goes on
+        DHW_FIRE_COLD_HYST_K past it, then the buffer decides again."""
+        cold = self.cfg.get("dhw_fire_cold_c")
+        if not cold or inp.t_dhw is None:
+            return False
+        return inp.t_dhw < cold + (DHW_FIRE_COLD_HYST_K if charging else 0.0)
 
     def _dhw_rule(self, inp: ControlInput) -> DhwPlan:
         cfg = self.cfg

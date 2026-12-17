@@ -260,3 +260,63 @@ def test_a_full_tank_shows_no_waiting():
     out = hc.HeatingController(_cfg(dhw_fire_min_pct=82)).step(
         _inp(100.0, t_dhw=55.0, firing=True, buffer_pct=30.0))
     assert not out.dhw.want and out.dhw.buffer_wait is None and out.dhw.reason == "CWU naładowana (55 °C)"
+
+
+# ── dhw_fire_stop_pct / dhw_fire_cold_c: a started charge runs on, a cold tank does not wait ─────────────────
+
+def test_fire_stop_and_cold_settings():
+    c = hm.normalize({})
+    assert c["dhw_fire_stop_pct"] is None and c["dhw_fire_cold_c"] is None      # off: as before
+    c = hm.normalize({"dhw_fire_min_pct": 95, "dhw_fire_stop_pct": 80, "dhw_fire_cold_c": 45})
+    assert (c["dhw_fire_stop_pct"], c["dhw_fire_cold_c"]) == (80.0, 45.0)
+    assert hm.normalize({"dhw_fire_stop_pct": 0, "dhw_fire_cold_c": 0})["dhw_fire_stop_pct"] is None
+    assert hm.normalize({"dhw_fire_cold_c": 0})["dhw_fire_cold_c"] is None
+    # never above the start threshold (the charge would end as it starts); a cold tank stays below the target
+    assert hm.normalize({"dhw_fire_min_pct": 95, "dhw_fire_stop_pct": 98})["dhw_fire_stop_pct"] == 95.0
+    assert hm.normalize({"dhw_target_c": 55, "dhw_fire_cold_c": 70})["dhw_fire_cold_c"] == 54.0
+    assert hm.to_settings({"dhw_fire_stop_pct": 80, "dhw_fire_cold_c": 45})["dhw_fire_cold_c"] == 45.0
+
+
+def test_a_charge_started_at_95_pct_runs_on_down_to_the_stop_pct():
+    # bobrek 17.12.2026: from 95 % the charge ended at 90 % after 5–10 min with the tank barely warmer — the owner
+    # wants the hottest buffer water to charge the tank in one go, down to 80 %
+    ctrl = hc.HeatingController(_cfg(dhw_fire_min_pct=95, dhw_fire_stop_pct=80))
+    out = ctrl.step(_inp(1000.0, t_top=86.0, t_dhw=50.0, firing=True, buffer_pct=94.0))
+    assert not out.dhw.want and out.dhw.buffer_wait == 95.0
+    out = ctrl.step(_inp(2000.0, t_top=88.0, t_dhw=50.0, firing=True, buffer_pct=95.0))
+    assert out.dhw.want and out.dhw_pump[0] == "on"
+    ctrl.dhw_pump.note(True, 2000.0)
+    out = ctrl.step(_inp(2600.0, t_top=86.0, t_dhw=52.0, dhw_pump_on=True, firing=True, buffer_pct=89.0))
+    assert out.dhw.want and out.dhw_pump is None                 # 5 points down: no longer the end
+    out = ctrl.step(_inp(3200.0, t_top=84.0, t_dhw=53.0, dhw_pump_on=True, firing=True, buffer_pct=80.0))
+    assert out.dhw.want and out.dhw_pump is None
+    out = ctrl.step(_inp(3800.0, t_top=83.0, t_dhw=54.0, dhw_pump_on=True, firing=True, buffer_pct=79.0))
+    assert not out.dhw.want and out.dhw_pump == ("off", "przy paleniu CWU czeka, aż bufor naładuje się do 95 % "
+                                                        "(teraz 79 %)")
+
+
+def test_a_charge_started_at_95_pct_ends_at_the_tank_target():
+    ctrl = hc.HeatingController(_cfg(dhw_fire_min_pct=95, dhw_fire_stop_pct=80))
+    ctrl.dhw_pump.note(True, 0.0)
+    out = ctrl.step(_inp(1000.0, t_top=86.0, t_dhw=55.0, dhw_pump_on=True, firing=True, buffer_pct=88.0))
+    assert not out.dhw.want and out.dhw.buffer_wait is None and out.dhw_pump[0] == "off"
+
+
+def test_a_cold_tank_charges_during_a_fire_without_waiting_for_the_buffer():
+    # bobrek 14.12.2026 21:23: the tank at 30 °C, the fire never took the buffer past 91 %
+    ctrl = hc.HeatingController(_cfg(dhw_fire_min_pct=95, dhw_fire_stop_pct=80, dhw_fire_cold_c=45))
+    out = ctrl.step(_inp(1000.0, t_top=80.0, t_dhw=30.5, firing=True, buffer_pct=70.0))
+    assert out.dhw.want and out.dhw.buffer_wait is None and out.dhw_pump[0] == "on"
+    assert out.dhw_pump[1].endswith("CWU zimna, bez czekania na bufor")
+    ctrl.dhw_pump.note(True, 1000.0)
+    # runs on 5 K past the cold limit, then the buffer decides again (70 % < 80 %: stop)
+    out = ctrl.step(_inp(2000.0, t_top=76.0, t_dhw=49.0, dhw_pump_on=True, firing=True, buffer_pct=66.0))
+    assert out.dhw.want and out.dhw_pump is None
+    out = ctrl.step(_inp(3000.0, t_top=76.0, t_dhw=50.0, dhw_pump_on=True, firing=True, buffer_pct=66.0))
+    assert not out.dhw.want and out.dhw.buffer_wait == 95.0 and out.dhw_pump[0] == "off"
+
+
+def test_a_cold_tank_still_waits_for_a_fire_with_fire_only():
+    out = hc.HeatingController(_cfg(dhw_fire_min_pct=95, dhw_fire_cold_c=45, dhw_fire_only=True)).step(
+        _inp(100.0, t_top=70.0, t_dhw=30.0, firing=False, buffer_pct=70.0))
+    assert not out.dhw.want and out.dhw.reason == "CWU ładowana tylko przy paleniu — w kotle się nie pali"

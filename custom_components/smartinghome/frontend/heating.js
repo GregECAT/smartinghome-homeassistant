@@ -2110,6 +2110,8 @@ class SmartingHomeHeatingPanel extends HTMLElement {
       <div>${chk("dhw_dump", "Zrzut ciepła do CWU przy przegrzaniu kotła (do górnego limitu)", c.dhw_dump,
         "tylko z termostatycznym zaworem mieszającym na wyjściu ciepłej wody — inaczej grozi poparzenie. Bez tej opcji gorący kocioł dogrzewa CWU tylko do zadanej. Bez sondy CWU zasobnik przyjmuje nadwyżkę przez cały czas, gdy kocioł jest gorący (do temperatury bufora, ok. 90 °C).")}</div>
       ${field("dhw_fire_min_pct", "Przy paleniu ładuj CWU od naładowania bufora (%)", "gdy w kotle się pali, pompa CWU czeka, aż bufor naładuje się do tylu procent — najpierw ładuje się bufor. Ładowanie, które już trwa, idzie do 5 punktów niżej. Puste = bez czekania. Zrzut ciepła z gorącego kotła działa zawsze.", c.dhw_fire_min_pct, 'min="1" max="100" step="1"', "bez czekania")}
+      ${field("dhw_fire_stop_pct", "Rozpoczęte ładowanie CWU trwa do naładowania bufora (%)", "gdy pompa CWU już ruszyła przy paleniu, grzeje, aż CWU osiągnie zadaną albo bufor spadnie do tylu procent — jednym dłuższym ładowaniem najgorętszą wodą zamiast kilku krótkich. Puste = 5 punktów poniżej progu wyżej.", c.dhw_fire_stop_pct, 'min="1" max="100" step="1"', "5 punktów niżej")}
+      ${field("dhw_fire_cold_c", "Zimna CWU: przy paleniu ładuj od razu poniżej (°C)", "gdy CWU jest chłodniejsza, pompa rusza przy paleniu bez czekania na bufor i grzeje do 5 °C powyżej tej temperatury, potem znów decyduje bufor. Puste = zawsze czeka na bufor.", c.dhw_fire_cold_c, 'min="20" max="79" step="1"', "bez wyjątku")}
       <div>${chk("dhw_fire_only", "Ładuj CWU tylko przy paleniu w kotle", c.dhw_fire_only,
         "gdy w kotle się nie pali, pompa CWU stoi (także w oknach godzinowych), a ciepło z bufora zostaje dla domu. Zrzut ciepła z gorącego kotła działa zawsze. Raz w tygodniu pompa rusza na 30 s przeciw zastaniu.")}</div>
     </div></div>`;
@@ -2308,7 +2310,7 @@ class SmartingHomeHeatingPanel extends HTMLElement {
     const nums = ["buffer_l", "buffer_max_c", "buffer_min_c", "buffer_full_c", "dhw_l", "dhw_cold_c", "dhw_target_c",
       "room_target_c", "warn_c", "alarm_c", "tzb_c", "dump_top_c", "efficiency", "laddomat_on_c", "wood_kwh_per_kg", "wood_moisture_pct", "valve_run_s", "curve_slope", "curve_shift",
       "supply_min_c", "supply_max_c", "heating_limit_c", "room_gain", "room_hyst_k", "room_night_c", "night_from", "night_to",
-      "burn_hours", "boiler_kw", "wood_price", "dhw_on_diff_k", "dhw_off_diff_k", "dhw_hyst_k", "dhw_max_c", "dhw_fire_min_pct",
+      "burn_hours", "boiler_kw", "wood_price", "dhw_on_diff_k", "dhw_off_diff_k", "dhw_hyst_k", "dhw_max_c", "dhw_fire_min_pct", "dhw_fire_stop_pct", "dhw_fire_cold_c",
       "dhw_win1_from", "dhw_win1_to", "dhw_win2_from", "dhw_win2_to", "fan_quiet_from", "fan_quiet_to", "flue_clean_c", "flue_rise_k", "flue_alarm_c", "buffer_first_c", "buffer_first_max_h"];
     const checks = ["enabled", "notify", "valve_invert", "safety_dump", "room_correction", "night_enabled", "advisor_notify", "dhw_dump",
       "dhw_fire_only", "fan_quiet", "lit_notify", "flue_clean_notify", "buffer_first"];

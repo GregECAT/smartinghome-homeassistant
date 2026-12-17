@@ -245,11 +245,20 @@ spaliny przez 15 minut są chłodniejsze niż 80 °C. Ładowanie przerwane końc
 
 Pole **Przy paleniu ładuj CWU od naładowania bufora (%)** (karta Pompa ładująca CWU, od v1.120.0) ustawia
 pierwszeństwo bufora. Gdy w kotle się pali, pompa CWU czeka, aż duży bufor naładuje się do podanego procentu
-(na bobrku 82 %). Ciepło z kotła trafia najpierw do bufora, a zasobnik CWU dostaje je, gdy bufor jest prawie
-pełny. Na schemacie przy pompie CWU widać wtedy „czeka: bufor 82 %”.
+(na bobrku 95 %). Ciepło z kotła trafia najpierw do bufora, a zasobnik CWU dostaje je, gdy bufor jest prawie
+pełny, więc wężownicę grzeje najgorętsza woda. Na schemacie przy pompie CWU widać wtedy „czeka: bufor 95 %”.
 
 - Ładowanie, które już trwa, idzie do 5 punktów poniżej progu (zasobnik sam trochę rozładowuje bufor), żeby
   pompa nie przełączała się co chwilę na granicy progu.
+- Pole **Rozpoczęte ładowanie CWU trwa do naładowania bufora (%)** (od v1.125.0) zastępuje te 5 punktów:
+  ładowanie, które ruszyło od progu, trwa, aż CWU osiągnie zadaną albo bufor spadnie do podanego procentu
+  (na bobrku 80 %). Zasobnik dostaje wtedy ciepło jednym dłuższym ładowaniem zamiast kilku krótkich. Na
+  bobrku 9–16.12.2026 przy progu 82 % i 5 punktach połowa ładowań trwała 5–15 minut i prawie nie grzała CWU.
+- Pole **Zimna CWU: przy paleniu ładuj od razu poniżej (°C)** (od v1.125.0, na bobrku 45 °C) to wyjątek dla
+  wychłodzonego zasobnika. Gdy CWU jest chłodniejsza, pompa rusza przy paleniu bez czekania na bufor i grzeje
+  do 5 °C powyżej tej temperatury. Potem znów decyduje bufor. Chroni to przed zimną wodą, gdy palenie nie
+  doprowadzi bufora do progu (na bobrku 14.12.2026 bufor doszedł najwyżej do 91 %, a CWU miała 30 °C).
+  Bez palenia i przy włączonym „Ładuj CWU tylko przy paleniu w kotle” zimna CWU nadal czeka na palenie.
 - Bez palenia, przy nieznanym stanie kotła i bez odczytu bufora CWU ładuje się jak dotąd.
 - **Zrzut ciepła z gorącego kotła do CWU działa zawsze**, bo jest zabezpieczeniem.
 - Puste pole wyłącza czekanie.
