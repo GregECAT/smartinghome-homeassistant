@@ -59,6 +59,11 @@ VALVE_EVERY_S = 20.0
 LOCK_REASON = "wyłącznik awaryjny w panelu"
 HAND_REASON = "przełącznik RĘKA w panelu"
 DUMP_REDRIVE_S = 300.0      # heat dump: drive fully open again every 5 min (the estimate may be wrong)
+# the CH pump's Shelly off the network this long during a fire, the buffer's readings gone with it → the valve fully
+# open. The guard script on that Shelly still starts the pump, but reaches the valve only over the network (bobrek
+# 29.12.2026: closed at 13:03, the Shelly gone 13:07–14:50). 5 min: a short Wi-Fi dropout must not send the
+# buffer's top to the radiators, and a fire warms 1000 l by under 2 K meanwhile.
+PUMP_GONE_OPEN_S = 300.0
 # "closed" by the estimate, the CH pump on, and the supply this far over its target for this long: buffer water
 # still passes the valve (no power at the actuator, moved by hand, the estimate wrong) — bobrek 1.12.2026
 STUCK_OPEN_K = 10.0
@@ -649,6 +654,8 @@ class HeatingController:
         self._stuck: tuple[float, float] | None = None    # (since, the supply then) while its conditions hold
         self._stuck_seen: float | None = None
         self._dump_drive_ts: float | None = None
+        self.pump_gone = False                   # the valve held open: the CH pump's Shelly is gone during a fire
+        self._pump_gone_since: float | None = None   # the pump's relay does not answer since …
         self._hand_prev = False                  # the CH pump was on HAND at the last step
         self._close_after_hand = False           # back on AUTO from HAND: close the valve before regulating
         self._bf_released_for: float | None = None   # "najpierw bufor" let go for the fire that started then
@@ -723,7 +730,7 @@ class HeatingController:
                 blocked.append("pompa CWU")
             out.dhw_pump = ("off", LOCK_REASON) if inp.dhw_pump_on is True else None
         if locks.get("valve") and inp.valve_configured:
-            if acting and (self.dumping or self.limiting):
+            if acting and (self.dumping or self.limiting or self.pump_gone):
                 blocked.append("zawór")
             out.valve = None
         hand = self.cfg.get("force_on") or {}
@@ -861,9 +868,10 @@ class HeatingController:
         if not dump_now:
             self._dump_drive_ts = None
         self.dumping = dump_now
+        self._watch_pump_gone(inp, out, tt)
         lim_now = inp.t_supply is not None and (
             inp.t_supply > cfg["supply_max_c"] + 3.0 or (self.limiting and inp.t_supply > cfg["supply_max_c"] + 1.0))
-        lim_now = lim_now and not dump_now
+        lim_now = lim_now and not (dump_now or self.pump_gone)
         if lim_now != self.limiting and mode != "off":
             out.log.append(f"Ogranicznik: zasilanie {inp.t_supply:.1f} °C > {cfg['supply_max_c']:.0f} °C — zamykam zawór"
                            if lim_now else "Ogranicznik zasilania zwolniony")
@@ -897,6 +905,10 @@ class HeatingController:
                     out.valve = ValveCommand("open", round(self.valve.run_s + OVERRUN_S, 1),
                                              f"zrzut ciepła — {self._hot_why}", "safety")
                     self._dump_drive_ts = now
+            elif self.pump_gone:
+                # the full way whatever the estimate says, once; again only when the actuator did not take it
+                out.valve = self.valve.force("open", "Shelly pompy CO nie odpowiada, a w kotle się pali", now,
+                                             self.valve.run_s + OVERRUN_S)
             elif self.limiting:
                 out.valve = self.valve.force("close", "ogranicznik temperatury zasilania", now, MAX_PULSE_S)
         if inp.pump_configured and force_pump:
@@ -911,7 +923,8 @@ class HeatingController:
         if hand_pump:
             self._close_after_hand = False
         self._hand_prev = hand_pump
-        valve_free = inp.valve_configured and out.valve is None and not (self.dumping or self.limiting)
+        valve_free = (inp.valve_configured and out.valve is None
+                      and not (self.dumping or self.limiting or self.pump_gone))
         if valve_free and mode in ("auto", "summer") and (hand_pump or self._close_after_hand):
             if hand_pump:
                 out.valve = self._valve_to(HAND_VALVE_PCT, now, f"pompa CO na RĘKA — zawór na {HAND_VALVE_PCT:.0f} %")
@@ -972,6 +985,24 @@ class HeatingController:
         self._stuck_open(inp, out, now, hand_pump)
         self.last = out
         return out
+
+    def _watch_pump_gone(self, inp: ControlInput, out: ControlOutput, t_buffer: float | None) -> None:
+        """The CH pump's relay and the buffer's readings gone for PUMP_GONE_OPEN_S while a fire burns: the valve is
+        held open until they are back (self.pump_gone). Only with a known fire — without one an open valve would
+        just let the buffer's heat rise into the house. A readable buffer is judged by the heat dump's own rule."""
+        now = inp.now
+        if not inp.pump_configured or inp.pump_on is not None:
+            self._pump_gone_since = None
+        elif self._pump_gone_since is None:
+            self._pump_gone_since = now
+        gone = (self._pump_gone_since is not None and now - self._pump_gone_since >= PUMP_GONE_OPEN_S
+                and inp.probe_fault and t_buffer is None and inp.firing is True
+                and inp.valve_configured and bool(self.cfg["safety_dump"]))
+        if gone != self.pump_gone and self.cfg["mode"] != "off" and not (self.cfg.get("lockout") or {}).get("valve"):
+            out.log.append("⚠️ Shelly pompy CO nie odpowiada, a w kotle się pali — otwieram zawór, żeby ciepło "
+                           "z bufora mogło iść do grzejników" if gone else
+                           "Shelly pompy CO znów odpowiada albo palenie się skończyło — koniec awaryjnego otwarcia zaworu")
+        self.pump_gone = gone
 
     def _stuck_open(self, inp: ControlInput, out: ControlOutput, now: float, hand_pump: bool) -> None:
         """Auto mode: the valve closed by the estimate, the CH pump running, and the supply STUCK_OPEN_K over its

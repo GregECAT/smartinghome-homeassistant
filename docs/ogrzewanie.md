@@ -204,6 +204,12 @@ więc Home Assistant nigdy nie działa wbrew niemu:
   limitu), o ile źródło jest cieplejsze od CWU,
 - **brak odczytu sondy kotła lub bufora** przez 60 s → pompa CO włączona (bez odczytu kotła moduł nie wie,
   czy się pali). Panel pokazuje wtedy pasek „Pompa CO pracuje awaryjnie” z powodem,
+- **Shelly pompy CO poza siecią przy palącym się kotle** (od v1.126.0; przekaźnik pompy i odczyty bufora nie
+  odpowiadają 5 min) → **zawór otwarty do końca**. Pompy nie da się wtedy włączyć z Home Assistanta; włączy ją
+  skrypt bezpieczeństwa na Shelly, ale polecenia do zaworu bez sieci nie wyśle. Dlatego zawór otwiera Home
+  Assistant, o ile Shelly zaworu odpowiada. Gdy Shelly pompy wróci, zaworem znów steruje moduł (w trybie Ręczne
+  zostaje otwarty). Krótsze zaniki nie ruszają zaworu. Przy podłogówce i z wyłączonym zrzutem ciepła zawór się nie
+  otworzy, a bez rozpoznanego palenia też nie, bo ciepło z bufora uciekałoby grawitacyjnie do domu,
 - **ogranicznik zasilania** (zasilanie > maks. + 3 K) → zawór przymykany.
 
 ### Pompa CWU według godzin
@@ -578,6 +584,8 @@ Skrypt działa na Shelly z przekaźnikiem pompy CO, co 10 s czyta sondy kotła i
 samego Shelly (Add-on). Gdy kocioł ≥ próg alarmu − 2 K albo góra bufora ≥ próg „bufor pełny” + 4 K,
 włącza pompę CO i jednorazowo otwiera zawór (przy grzejnikach). Gdy sonda nie odpowiada 60 s — włącza pompę.
 Pompy nigdy nie wyłącza. Działa bez Home Assistanta i bez internetu; nie zastępuje TZB ani termostatów kotła.
+Zawór na osobnym Shelly otwiera przez sieć domową: gdy Shelly pompy straci Wi-Fi, skrypt włączy samą pompę, a zawór
+otworzy Home Assistant (patrz „Tryby”).
 Integracja wgrywa go jednym przyciskiem, a kod można też skopiować i wgrać ręcznie w panelu Shelly.
 
 ## Panel „Ogrzewanie” — kotłownia na jednym ekranie

@@ -804,7 +804,13 @@ class SmartingHomeHeatingPanel extends HTMLElement {
         <span>pracuje na stałe z przełącznika w panelu, niezależnie od trybu i automatyki.</span></span>
         <button class="lockbtn" data-act="swask" data-el="${el}" data-pos="auto">AUTO…</button></div>`;
     }
-    if (pumpC.forced_active) {
+    if (pumpC.configured && pumpC.on == null) {
+      // the pump's Shelly is off the network: whatever AUTO / 0 / RĘKA says, nothing here can switch it
+      const open = (ctl.valve || {}).pump_gone;
+      html += `<div class="alarm err">📡 <b>Shelly pompy CO nie odpowiada</b> <span>— z panelu ani automatycznie nie da się jej teraz włączyć ani wyłączyć.</span>${
+        open ? ` <span>W kotle się pali, więc zawór jest otwarty awaryjnie.</span>` : ""}
+        <span class="act">Sprawdź w kotłowni, czy pompa pracuje, oraz zasilanie i Wi-Fi Shelly.</span></div>`;
+    } else if (pumpC.forced_active) {
       html += `<div class="alarm ${pumpC.forced === "probe" ? "warn" : "err"}">⚙️ <b>Pompa CO pracuje awaryjnie</b> <span>(${FORCE_TEXT[pumpC.forced] || ""}).</span>${
         pumpC.forced === "probe" ? ` <span class="act">Wyłączy się, gdy sondy wrócą. Przy montażu albo bez wody: tryb „Wyłączone” albo wyłącznik awaryjny.</span>` : ""}</div>`;
     } else if (c.mode === "off" && pumpC.forced && !lk.pump) {
@@ -1067,7 +1073,8 @@ class SmartingHomeHeatingPanel extends HTMLElement {
     s += pumpSym(665, 170, coOn) + `<text x="665" y="208" text-anchor="middle" class="t-s">pompa CO${coOn ? pw((st.pump || {}).power_w) : ""}</text>
       ${!pump.configured ? `<text x="665" y="223" text-anchor="middle" class="t-s dim">nieprzypisana</text>`
         : lk.pump ? `<text x="665" y="223" text-anchor="middle" class="t-lock">🔒 zablokowana</text>`
-        : (ctl.force_on || {}).pump ? `<text x="665" y="223" text-anchor="middle" class="t-lock">✋ RĘKA</text>`
+        : (ctl.force_on || {}).pump && pump.on != null ? `<text x="665" y="223" text-anchor="middle" class="t-lock">✋ RĘKA</text>`
+        : pump.on == null ? `<text x="665" y="223" text-anchor="middle" class="t-lock">brak łączności</text>`
         : pump.forced_active ? `<text x="665" y="223" text-anchor="middle" class="t-lock">awaryjnie</text>` : ""}
       <text x="728" y="158" text-anchor="middle" class="t-l" style="fill:${supC}">${lbl("heating_supply")}</text>
       ${ctl.supply_target != null ? `<text x="728" y="196" text-anchor="middle" class="t-s">zad. ${num(ctl.supply_target, 0)}°</text>` : ""}`;

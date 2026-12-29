@@ -1556,8 +1556,16 @@ class HeatingModel:
             action = ("Sprawdź Shelly w kotłowni (zasilanie, Wi-Fi) i przewody sond; wartości −127 °C lub "
                       "stałe 85 °C oznaczają przerwany przewód albo zanik zasilania sondy.")
             if any(role in ("boiler_out", "buffer_top") for role in faulty):
-                action += (" Dopóki kocioł lub góra bufora nie mają odczytu, w trybach Auto, Ręczne i Lato pompa CO "
-                           "pracuje awaryjnie. Przy montażu albo bez wody w instalacji przełącz tryb na „Wyłączone”.")
+                if self.cfg["entities"].get("pump_switch") and self.pump_on is None:
+                    # the relay went with the probes (one Shelly): Home Assistant can't start the pump
+                    action += (" Shelly pompy CO też nie odpowiada, więc Home Assistant nie włączy pompy — sprawdź "
+                               "w kotłowni, czy pracuje.")
+                    if self.cfg["safety_dump"] and self.cfg["valve_type"] != "none":
+                        action += (" Jeśli w kotle się pali, po 5 min bez łączności moduł sam otworzy zawór "
+                                   "mieszający, żeby ciepło z bufora mogło iść do grzejników.")
+                else:
+                    action += (" Dopóki kocioł lub góra bufora nie mają odczytu, w trybach Auto, Ręczne i Lato pompa CO "
+                               "pracuje awaryjnie. Przy montażu albo bez wody w instalacji przełącz tryb na „Wyłączone”.")
             if "flue_gas" in faulty:
                 action += (" Czujnik spalin: sprawdź zasilanie przetwornika i przewód czujnika; do jego powrotu "
                            "palenie rozpoznaje temperatura wody w kotle.")

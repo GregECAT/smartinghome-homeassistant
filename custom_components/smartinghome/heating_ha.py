@@ -482,7 +482,9 @@ class HeatingManager:
                           "run_last_h_s": round(valve.run_last_hour(now)),
                           # the actuator's power (role valve_power): None without a reading
                           "power_w": self._valve_power_w(),
-                          "no_power": bool(self.ctrl.valve_watch.alarms(now))},
+                          "no_power": bool(self.ctrl.valve_watch.alarms(now)),
+                          # held open: the CH pump's Shelly is off the network during a fire
+                          "pump_gone": self.ctrl.pump_gone and cfg["mode"] != "off" and not cfg["lockout"]["valve"]},
                 "pump": {"configured": bool(cfg["entities"]["pump_switch"]), "on": pump_on,
                          "forced": out.pump_forced,
                          "forced_active": bool(out.pump_forced) and cfg["mode"] != "off" and not cfg["lockout"]["pump"]
