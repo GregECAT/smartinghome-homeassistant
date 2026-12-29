@@ -33,7 +33,7 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant
 
-from . import managed_loads
+from . import breakers, managed_loads
 from .const import (
     DEFAULT_DOD_ON_GRID,
     INVERTER_BRAND_GOODWE,
@@ -188,6 +188,8 @@ class InverterAgent:
         # --- Scan switch.* entities (ALL switches, not just inverter) ---
         for state in self.hass.states.async_all("switch"):
             entity_id = state.entity_id
+            if breakers.kind(self.hass, entity_id):
+                continue  # a breaker of the distribution board is nothing to optimise with
             attrs = state.attributes or {}
             friendly = attrs.get("friendly_name", entity_id)
             switches[entity_id] = {

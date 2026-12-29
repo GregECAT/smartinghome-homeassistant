@@ -17,7 +17,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
-from . import grid_limits
+from . import breakers, grid_limits
 from .battery_capacity import DEFAULT_KWH
 from .const import (
     DEFAULT_BATTERY_CHARGE_CURRENT_MAX,
@@ -1266,6 +1266,8 @@ class EnergyManager:
 
     async def _switch_on(self, entity_id: str) -> None:
         """Turn on a switch (or an input_boolean — the service of the entity's own domain)."""
+        if breakers.is_main(self.hass, entity_id):
+            return
         await self.hass.services.async_call(
             entity_id.split(".")[0],
             "turn_on",
@@ -1274,6 +1276,8 @@ class EnergyManager:
 
     async def _switch_off(self, entity_id: str) -> None:
         """Turn off a switch (or an input_boolean)."""
+        if breakers.is_main(self.hass, entity_id):
+            return
         await self.hass.services.async_call(
             entity_id.split(".")[0],
             "turn_off",

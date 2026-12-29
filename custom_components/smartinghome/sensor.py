@@ -32,6 +32,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from . import breakers
 from .const import (
     CONF_INVERTER_BRAND,
     INVERTER_BRAND_GROWATT,
@@ -58,7 +59,7 @@ from .const import (
     ICON_LICENSE,
     ICON_TEMPERATURE,
 )
-from .coordinator import SmartingHomeCoordinator, build_sensor_map, has_grid_meter
+from .coordinator import SmartingHomeCoordinator, build_sensor_map, connect_unsigned_meter, has_grid_meter
 from .weather_sources import accuweather_sensors, forecast_entity
 
 _LOGGER = logging.getLogger(__name__)
@@ -516,6 +517,7 @@ _DETAIL_ATTRS: dict[str, str] = {
     "hems_score": "hems_score_details",
     "energy_net_balance_today": "energy_today",
     "active_alerts": "alerts_active",
+    "synthetic_grid_power": "meter_live",  # only a meter without a sign: phases with their direction
 }
 
 
@@ -634,7 +636,7 @@ class SmartingHomeSensorMapSensor(SensorEntity):
     _attr_has_entity_name = True
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_icon = "mdi:map-legend"
-    _unrecorded_attributes = frozenset({"entity_ids", "accuweather"})
+    _unrecorded_attributes = frozenset({"entity_ids", "accuweather", "breakers"})
 
     def __init__(self, entry: ConfigEntry) -> None:
         """Initialize sensor map entity."""
@@ -665,7 +667,12 @@ class SmartingHomeSensorMapSensor(SensorEntity):
         """Resolved sensor map (see build_sensor_map) + weather + integration entity_ids."""
         attrs: dict[str, Any] = build_sensor_map(self.hass, self._entry.data)
         # Nothing measures the grid connection → the panel says so instead of showing 0 W
-        attrs["grid_meter"] = has_grid_meter(self.hass, attrs, self._entry.data.get(CONF_INVERTER_BRAND, ""))
+        brand = self._entry.data.get(CONF_INVERTER_BRAND, "")
+        entry_data = (getattr(self.hass, "data", None) or {}).get(DOMAIN, {}).get(self._entry.entry_id) or {}
+        meter = getattr(entry_data.get("coordinator"), "meter_settings", None)
+        unsigned = connect_unsigned_meter(self.hass, attrs, meter, brand)
+        attrs["grid_meter"] = unsigned or has_grid_meter(self.hass, attrs, brand)
+        attrs["breakers"] = breakers.find(self.hass)
         attrs["weather_entity"] = forecast_entity(self.hass) or ""
         attrs["accuweather"] = accuweather_sensors(self.hass)
         attrs["entity_ids"] = self._resolve_entity_ids()

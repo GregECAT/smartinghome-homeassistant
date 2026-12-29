@@ -183,3 +183,77 @@ def test_the_production_counter_can_be_chosen():
     chosen["settings"]["pv_stat"] = "sensor.pv_total"
     assert 'value="sensor.pv_total" selected' in _node("return p._settingsHtml();", chosen)
     assert "\"pv_stat\"" in re.search(r"const fields = \[(.*?)\];", JS.read_text(), re.S).group(1)
+
+
+# ── a meter whose power has no sign (Tuya) ──
+
+_UNSIGNED = {"site_kind": "home", "tariff": "G11", "power_sign": "unsigned", "import_stats": [], "export_stats": [],
+             **{f"power_{p}": f"sensor.f{p}" for p in ("l1", "l2", "l3")}, "import_counter": "sensor.imp",
+             "export_counter": "sensor.exp"}
+
+
+def _live(live):
+    """HA states: the meter itself (always positive, kW) and what the coordinator made of it."""
+    states = {f"sensor.f{p}": {"entity_id": f"sensor.f{p}", "state": "0.9", "attributes": {"unit_of_measurement": "kW"}}
+              for p in ("l1", "l2", "l3")}
+    states["sensor.home_sensor_map"] = {"state": "defaults", "attributes": {
+        "entity_ids": {"synthetic_grid_power": "sensor.home_grid"}}}
+    states["sensor.home_grid"] = {"state": "x", "attributes": {"details": live} if live else {}}
+    return f"p._hass.states = {json.dumps(states)};"
+
+
+_SELLING = {"grid_w": 1500, "direction": "export", "phases": {"l1": 900, "l2": 900, "l3": -300}}
+_UNKNOWN = {"grid_w": None, "direction": None, "phases": {"l1": None, "l2": None, "l3": None}}
+
+
+@pytest.mark.parametrize("live, total, l1, l3", [
+    (_SELLING, -1500, -900, 300), (_UNKNOWN, None, None, None), (None, None, None, None)])
+def test_the_direction_of_an_unsigned_meter_comes_from_the_backend(live, total, l1, l3):
+    got = _node(_live(live) + "return [p._totalDrawW(), p._phaseDrawW('l1'), p._phaseDrawW('l3')]", _house(settings=_UNSIGNED))
+    assert got == [total, l1, l3]
+
+
+def test_the_phases_of_a_signed_meter_are_read_as_before():
+    settings = {**_UNSIGNED, "power_sign": "export_positive"}
+    assert _node(_live(None) + "return [p._totalDrawW(), p._phaseDrawW('l1')]", _house(settings=settings)) == [-2700, -900]
+
+
+def test_an_unknown_direction_is_explained():
+    note = _node(_live(_UNKNOWN) + "return p._noPowerNote()", _house(settings=_UNSIGNED))
+    assert "kierunek" in note and "10 minut" in note
+
+
+def test_the_magnitude_of_the_day_is_not_shown_as_a_range():
+    """min–max of |power| would say the house never sold."""
+    today = {"power_entity": {"min": 10, "max": 4000}}
+    script = _live(_SELLING) + "return p._phasesBody()"
+    settings = {**_UNSIGNED, "power_entity": "sensor.total"}
+    assert "Moc całkowita dziś" not in _text(_node(script, _house(settings=settings, phases_today=today)))
+    settings["power_sign"] = "import_positive"
+    assert "Moc całkowita dziś" in _text(_node(script, _house(settings=settings, phases_today=today)))
+
+
+def test_the_settings_offer_a_meter_without_a_sign_and_its_counters():
+    states = _live(None) + """p._hass.states['sensor.imp'] = { entity_id: 'sensor.imp', state: '10',
+      attributes: { device_class: 'energy', unit_of_measurement: 'kWh', friendly_name: 'Pobrana' } };"""
+    html = _node(states + "return p._settingsHtml()", _house(settings=_UNSIGNED))
+    assert '<option value="unsigned" selected>' in html and "Tuya" in html
+    assert 'name="import_counter"' in html and '<option value="sensor.imp" selected>Pobrana' in html
+    signed = _node(states + "return p._settingsHtml()", _house(settings={**_UNSIGNED, "power_sign": "import_positive"}))
+    assert '<option value="unsigned">' in signed and 'name="import_counter"' not in signed
+
+
+@pytest.mark.parametrize("before, proposal, roles, expected", [
+    ("import_positive", {"power_sign": "unsigned"}, ["power_l1"], "unsigned"),
+    ("unsigned", {}, ["power_l1"], "import_positive"),           # a Shelly after the Tuya
+    ("export_positive", {}, ["power_l1"], "export_positive"),    # as until now
+    ("import_positive", {"power_sign": "unsigned"}, ["energy_stat"], "import_positive"),  # only the energy taken
+])
+def test_a_chosen_proposal_brings_its_sign(before, proposal, roles, expected):
+    script = (f"const s = {{ power_sign: {json.dumps(before)} }};"
+              f"p._applyProposal(s, {json.dumps({'mapping': {'power_l1': 'sensor.a', 'energy_stat': 'sensor.b'}, 'device_name': 'X', **proposal})},"
+              f" {json.dumps(roles)}); return s;")
+    got = _node(script, _house())
+    assert got["power_sign"] == expected and got["meter_device"] == "X"
+    assert (got.get("power_l1"), got.get("energy_stat")) == (
+        "sensor.a" if "power_l1" in roles else None, "sensor.b" if "energy_stat" in roles else None)

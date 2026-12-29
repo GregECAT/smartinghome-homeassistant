@@ -19,10 +19,10 @@ from pathlib import Path
 import pytest
 from ha_stub_import import load
 
-co, sc, const, ae, el, eng, adv, cf, bs, em_mod, lg, _io, _heating = load(
+co, sc, const, ae, el, eng, adv, cf, bs, em_mod, lg, _io, _heating, gw = load(
     "smartinghome_nobat", "coordinator", "strategy_controller", "const", "alert_engine",
     "energy_ledger", "autopilot_engine", "ai_advisor", "config_flow", "boiler_surplus", "energy_manager",
-    "load_guard", "settings_io", "heating_ha",
+    "load_guard", "settings_io", "heating_ha", "growatt_ha",
 )
 
 GROWATT = {const.CONF_INVERTER_BRAND: const.INVERTER_BRAND_GROWATT}
@@ -93,6 +93,13 @@ def test_battery_question_has_a_label(name):
 
 
 # ── coordinator ──
+
+
+@pytest.fixture(autouse=True)
+def _no_growatt_cloud(monkeypatch):
+    """The coordinator looks for the sensors of the Growatt cloud; this house has none."""
+    registry = types.SimpleNamespace(entities={}, async_get=lambda _e: None)
+    monkeypatch.setattr(gw, "er", types.SimpleNamespace(async_get=lambda _hass: registry))
 
 
 def _coordinator(entry, states=None):

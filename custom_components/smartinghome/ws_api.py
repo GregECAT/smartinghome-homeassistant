@@ -15,6 +15,7 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 
+from . import breakers
 from .ai_providers import AI_TASKS, PROVIDERS
 from .const import (
     DOMAIN,
@@ -224,7 +225,7 @@ async def apply_to_controllers(hass: HomeAssistant, updates: dict[str, Any]) -> 
         if not isinstance(entry_data, dict):
             continue
         coordinator = entry_data.get("coordinator")
-        if "battery_capacity_kwh" in updates and coordinator is not None:
+        if ("battery_capacity_kwh" in updates or "meter" in updates) and coordinator is not None:
             coordinator.forget_settings()
         ctrl = entry_data.get("strategy_controller")
         if ctrl is None:
@@ -257,6 +258,8 @@ async def ws_settings_update(hass: HomeAssistant, connection, msg: dict[str, Any
                 "Te ustawienia zmienia tylko administrator Home Assistant: " + ", ".join(denied),
             )
             return
+    if breakers.reject(hass, connection, msg["id"], updates):
+        return
     if updates:
         await write_async(hass, updates)
         await apply_to_controllers(hass, updates)
@@ -438,6 +441,7 @@ async def _async_voltage_report(hass: HomeAssistant, days: int, source: str | No
         is_grid_only,
     )
     from .meter_device import grid_power_canonical, meter_voltage_ids, to_base, voltage_source
+    from .unsigned_meter import UNSIGNED
     from .meter_ws import meter_settings
     from .settings_io import read_async
     from .voltage_report import build_report, window_start
@@ -518,7 +522,7 @@ async def _async_voltage_report(hass: HomeAssistant, days: int, source: str | No
         return r.get("mean") is not None and hi - lo > 1
 
     grid = {local(r["start"]): r["mean"] for r in hourly_raw.get(SENSOR_GRID_POWER_TOTAL, []) if moving(r)}
-    if src == "meter" and meter_power and (grid_only or not grid):
+    if src == "meter" and meter_power and mcfg.get("power_sign") != UNSIGNED and (grid_only or not grid):
         # Meter power in the project convention (+ export), in W
         unit = stat_units.get(meter_power)
         grid = {local(r["start"]): grid_power_canonical(to_base(r["mean"], unit, "power"), mcfg.get("power_sign"))

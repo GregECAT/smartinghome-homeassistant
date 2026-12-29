@@ -32,6 +32,12 @@ const STATE_COLOR = {
   unknown: "#64748b", cold: "#64748b", idle: "#94a3b8", ignition: "#f7b731",
   burning: "#e67e22", burnout: "#c0846a", overheat: "#e74c3c",
 };
+// Breakers of the distribution board (breakers.py): the main one is never offered, the others say what they are
+const breakersOf = (states) => {
+  const id = Object.keys(states || {}).find((x) => x.startsWith("sensor.") && x.endsWith("_sensor_map"));
+  const { main = [], other = [] } = (id && states[id].attributes.breakers) || {};
+  return { main, note: (e) => (main.includes(e) ? " — wyłącznik główny domu, nie wybieraj" : other.includes(e) ? " — wyłącznik w rozdzielnicy" : "") };
+};
 const unitOf = (st) => st.attributes.unit_of_measurement || "";
 const KIND_FILTERS = {
   temperature: (st) => st.entity_id.startsWith("sensor.") && (st.attributes.device_class === "temperature" || /°[CF]$/.test(unitOf(st))),
@@ -2063,8 +2069,10 @@ class SmartingHomeHeatingPanel extends HTMLElement {
 
   _entitySelect(name, kind, value, dis, emptyLabel = "— brak —") {
     const filter = KIND_FILTERS[kind] || (() => false);
+    const breakers = breakersOf(this._hass.states);
     const opts = Object.values(this._hass.states || {}).filter(filter)
-      .map((st) => [st.entity_id, st.attributes.friendly_name || st.entity_id])
+      .filter((st) => st.entity_id === value || !breakers.main.includes(st.entity_id))
+      .map((st) => [st.entity_id, (st.attributes.friendly_name || st.entity_id) + breakers.note(st.entity_id)])
       .sort((a, b) => a[1].localeCompare(b[1], "pl"));
     if (value && !opts.some(([id]) => id === value)) opts.unshift([value, `${value} (nie istnieje)`]);
     return `<select name="${name}" ${dis}><option value="">${esc(emptyLabel)}</option>${opts

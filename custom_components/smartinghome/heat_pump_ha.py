@@ -41,6 +41,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dis
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.util import dt as dt_util
 
+from . import breakers
 from . import heat_pump as hp
 from . import heat_pump_detect as hd
 from .const import DOMAIN, FEATURE_ADVANCED_ALERTS, FEATURE_HEAT_PUMP_AUTO, MANUFACTURER, SENSOR_PV_POWER, VERSION
@@ -156,6 +157,8 @@ class HeatPumpManager:
         await write_async(self.hass, {SETTINGS_KEY: stored})
 
     async def _call(self, domain: str, service: str, data: dict[str, Any]) -> None:
+        if data.get("entity_id"):
+            breakers.allowed(self.hass, data["entity_id"])  # ValueError for the main breaker of the house
         await self.hass.services.async_call(domain, service, data, blocking=True)
 
     def _solar(self) -> tuple[float | None, float | None]:
@@ -943,7 +946,7 @@ async def ws_save(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
         connection.send_error(msg["id"], "unauthorized", "Ustawienia pompy zmienia administrator")
         return
     manager = _manager(hass, connection, msg)
-    if manager is None:
+    if manager is None or breakers.reject(hass, connection, msg["id"], {SETTINGS_KEY: msg["config"]}):
         return
     await manager.async_save(msg["config"])
     await manager.async_tick()

@@ -403,7 +403,7 @@ class SmartingHomeSitePanel extends HTMLElement {
       window.dispatchEvent(new CustomEvent("location-changed", { bubbles: true, composed: true }));
       return;
     }
-    if (t.dataset.toggle) {
+    if (t.dataset.toggle && !this._breakers().all.has(t.dataset.toggle)) {
       const id = t.dataset.toggle;
       const domain = id.split(".")[0];
       if (TOGGLE_DOMAINS.has(domain)) this._hass.callService("homeassistant", "toggle", { entity_id: id });
@@ -411,7 +411,7 @@ class SmartingHomeSitePanel extends HTMLElement {
       else if (domain === "media_player") this._hass.callService("media_player", "media_play_pause", { entity_id: id });
       return;
     }
-    this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: t.dataset.more }, bubbles: true, composed: true }));
+    this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: t.dataset.more || t.dataset.toggle }, bubbles: true, composed: true }));
   }
 
   // ── render ──────────────────────────────────────────────────────────
@@ -490,10 +490,8 @@ class SmartingHomeSitePanel extends HTMLElement {
       const motion = cams.filter((c) => c.motion).length;
       if (motion) chips.push(`<span class="chip warn"><i></i>Ruch teraz <b>${motion}</b></span>`);
     }
-    const power = this._meter.power_entity && S[this._meter.power_entity];
-    if (power && !isNaN(parseFloat(power.state))) {
-      chips.push(`<span class="chip" data-nav="/smartinghome-energia" style="cursor:pointer"><i style="background:#00d4ff"></i>Pobór <b>${esc(this._fmt(power))}</b></span>`);
-    }
+    const power = this._powerChip();
+    if (power) chips.push(power);
     const pump = this._hp;
     if (pump) {
       const alarms = (pump.alarms || []).length;
@@ -533,10 +531,39 @@ class SmartingHomeSitePanel extends HTMLElement {
   }
 
   // The house's own thermometer outside: the one mapped in Smarting HOME, then the heat pump's; null = none
+  _sensorMap() {
+    const S = this._hass.states;
+    const id = Object.keys(S).find((x) => x.startsWith("sensor.") && x.endsWith("_sensor_map"));
+    return (id && S[id].attributes) || {};
+  }
+
+  // Breakers of the distribution board (breakers.py): the main one has no tile, the others no one-tap switching
+  _breakers() {
+    const { main = [], other = [] } = this._sensorMap().breakers || {};
+    return { main: new Set(main), all: new Set([...main, ...other]) };
+  }
+
+  // Power at the grid connection now, with its direction; a meter without a sign: what the coordinator made of it
+  _powerChip() {
+    const S = this._hass.states, m = this._meter;
+    let drawn = null;
+    if (m.power_sign === "unsigned") {
+      const grid = S[(this._sensorMap().entity_ids || {}).synthetic_grid_power];
+      const live = grid && grid.attributes.details;
+      if (live && live.grid_w !== null) drawn = -live.grid_w;
+    } else if (m.power_entity && S[m.power_entity]) {
+      const st = S[m.power_entity], scale = { kW: 1000, MW: 1e6 }[st.attributes.unit_of_measurement] || 1;
+      drawn = parseFloat(st.state) * scale * (m.power_sign === "export_positive" ? -1 : 1);
+    }
+    if (drawn === null || isNaN(drawn)) return "";
+    const w = Math.abs(drawn);
+    const value = w < 1000 ? `${Math.round(w)} W` : `${(w / 1000).toLocaleString("pl-PL", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} kW`;
+    return `<span class="chip" data-nav="/smartinghome-energia" style="cursor:pointer"><i style="background:#00d4ff"></i>${drawn < 0 ? "Oddawanie" : "Pobór"} <b>${value}</b></span>`;
+  }
+
   _outdoor() {
     const S = this._hass.states;
-    const map = Object.keys(S).find((id) => id.startsWith("sensor.") && id.endsWith("_sensor_map"));
-    const id = map && S[map].attributes.local_temp;
+    const id = this._sensorMap().local_temp;
     const value = id && S[id] ? parseFloat(S[id].state) : NaN;
     if (!isNaN(value)) return { id, value, name: this._deviceName(id) };
     return this._hp && this._hp.outdoor_c != null ? { id: "", value: this._hp.outdoor_c, name: this._hp.name } : null;
@@ -660,6 +687,7 @@ class SmartingHomeSitePanel extends HTMLElement {
   }
 
   _roomsHtml() {
+    const breakers = this._breakers();
     const S = this._hass.states;
     const areas = this._hass.areas || {};
     const hiddenAreas = new Set(this._cfg("hidden_areas", []));
@@ -669,6 +697,7 @@ class SmartingHomeSitePanel extends HTMLElement {
       .filter((id) => {
         const e = this._entity(id);
         if (e.platform === "smartinghome") return false; // autopilot switches live in the PV panel
+        if (breakers.main.has(id)) return false; // one tap would cut off the whole house
         if (id.startsWith("media_player.") && e.device_id && cameraDevices.has(e.device_id)) return false; // camera speakers
         if (id.startsWith("media_player.") && S[id].state === "unavailable") return false;
         return true;
@@ -700,7 +729,7 @@ class SmartingHomeSitePanel extends HTMLElement {
       const d = id.split(".")[0];
       const on = ["on", "open", "playing", "heat", "cool", "heat_cool", "auto", "unlocked", "cleaning"].includes(st.state);
       const unav = st.state === "unavailable";
-      const action = TOGGLE_DOMAINS.has(d) || d === "cover" ? "toggle" : "more";
+      const action = (TOGGLE_DOMAINS.has(d) || d === "cover") && !breakers.all.has(id) ? "toggle" : "more";
       let label = this._fmt(st);
       if (d === "climate") {
         const cur = st.attributes.current_temperature, tgt = st.attributes.temperature;

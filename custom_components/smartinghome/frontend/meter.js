@@ -34,14 +34,20 @@ const LIVE_ROLES = [
   ["apparent_power_entity", "Moc pozorna", "apparent_power", "VA — gdy licznik nie podaje mocy biernej"],
   ["frequency_entity", "Częstotliwość", "frequency", "Hz — alert częstotliwości"],
 ];
+// A meter without a sign (Tuya): these two tell the direction (unsigned_meter.py)
+const COUNTER_ROLES = [
+  ["import_counter", "Licznik energii pobranej", "energy", "kWh — z tego samego urządzenia"],
+  ["export_counter", "Licznik energii oddanej", "energy", "kWh — z tego samego urządzenia"],
+];
 const ROLE_LABELS = {
   energy_stat: "Energia pobrana (import)", export_stat: "Energia oddana (eksport)",
   import_stats: "Energia pobrana — suma faz", export_stats: "Energia oddana — suma faz",
   reactive_energy_stat: "Energia bierna pobrana (kvarh)",
-  ...Object.fromEntries(LIVE_ROLES.map((r) => [r[0], r[1]])),
+  ...Object.fromEntries([...LIVE_ROLES, ...COUNTER_ROLES].map((r) => [r[0], r[1]])),
 };
 const unitOf = (st) => st.attributes.unit_of_measurement || "";
 const KIND_FILTERS = {
+  energy: (st) => st.attributes.device_class === "energy" || /^[kM]?Wh$/.test(unitOf(st)),
   power: (st) => st.attributes.device_class === "power" || /^(k?W)$/.test(unitOf(st)),
   voltage: (st) => st.attributes.device_class === "voltage" || unitOf(st) === "V",
   current: (st) => st.attributes.device_class === "current" || unitOf(st) === "A",
@@ -246,9 +252,24 @@ class SmartingHomeMeterPanel extends HTMLElement {
   }
   // Drawn power in W: + import, − export (meter sign from Ustawienia)
   _drawW(entityId) {
+    if (this._unsigned) return null;
     const w = this._base(entityId);
     if (w === null) return null;
     return this._settings.power_sign === "export_positive" ? -w : w;
+  }
+  get _unsigned() { return this._settings.power_sign === "unsigned"; }
+  // What the coordinator made of a meter without a sign: { grid_w, direction, phases } (+ export / − import)
+  _meterLive() {
+    const S = (this._hass && this._hass.states) || {};
+    const map = Object.keys(S).find((id) => id.startsWith("sensor.") && id.endsWith("_sensor_map"));
+    const grid = map && S[(S[map].attributes.entity_ids || {}).synthetic_grid_power];
+    return (grid && grid.attributes.details) || null;
+  }
+  _phaseDrawW(p) {
+    if (!this._unsigned) return this._settings[`power_${p}`] ? this._drawW(this._settings[`power_${p}`]) : null;
+    const live = this._meterLive();
+    const w = live && live.phases ? live.phases[p] : null;
+    return w === null || w === undefined ? null : -w;
   }
   _pfVal(entityId) {
     const pf = this._stateNum(entityId);
@@ -259,8 +280,12 @@ class SmartingHomeMeterPanel extends HTMLElement {
   // Total drawn power: the total sensor, else the sum of the phases
   _totalDrawW() {
     const s = this._settings;
+    if (this._unsigned) {
+      const live = this._meterLive();
+      return !live || live.grid_w === null ? null : -live.grid_w;
+    }
     if (s.power_entity) return this._drawW(s.power_entity);
-    const ph = PHASES.filter((p) => s[`power_${p}`]).map((p) => this._drawW(s[`power_${p}`]));
+    const ph = PHASES.filter((p) => s[`power_${p}`]).map((p) => this._phaseDrawW(p));
     return ph.length && ph.every((x) => x !== null) ? ph.reduce((a, b) => a + b, 0) : null;
   }
   // tg φ = |Q| / P while drawing: from Q, else from S and P, else from cos φ (meter_device.tan_phi)
@@ -934,7 +959,7 @@ class SmartingHomeMeterPanel extends HTMLElement {
     const fmtW = (w) => w === null ? "—" : Math.abs(w) >= 1000 ? `${this._num(w / 1000, 2)} kW` : `${this._num(w, 0)} W`;
     const live = {};
     const rows = PHASES.map((p) => {
-      const w = s[`power_${p}`] ? this._drawW(s[`power_${p}`]) : null;
+      const w = this._phaseDrawW(p);
       const v = s[`voltage_${p}`] ? this._base(s[`voltage_${p}`]) : null;
       const a = s[`current_${p}`] ? this._base(s[`current_${p}`]) : null;
       const pf = s[`pf_${p}`] ? this._pfVal(s[`pf_${p}`]) : null;
@@ -966,7 +991,7 @@ class SmartingHomeMeterPanel extends HTMLElement {
     return `<table class="prices"><thead><tr><th>Faza</th><th>Moc</th><th>Napięcie</th><th>Dziś</th><th>Prąd</th><th>cos φ</th></tr></thead>
       <tbody>${rows}</tbody></table>
       <div class="rows" style="margin-top:8px">${asym}
-        ${tp.max !== undefined && tp.max !== null ? `<div class="row"><span class="k muted">Moc całkowita dziś (min–maks)</span><span class="v muted">${fmtW(tp.min)} – ${fmtW(tp.max)}</span></div>` : ""}</div>
+        ${tp.max !== undefined && tp.max !== null && !this._unsigned ? `<div class="row"><span class="k muted">Moc całkowita dziś (min–maks)</span><span class="v muted">${fmtW(tp.min)} – ${fmtW(tp.max)}</span></div>` : ""}</div>
       <div class="hint">Moc ujemna (zielona) = oddawanie do sieci. Asymetria napięć powyżej 2% (PN-EN 50160) i duża różnica
         obciążenia faz to sygnał do przełożenia odbiorników między fazami albo zgłoszenia do operatora.</div>`;
   }
@@ -1043,6 +1068,13 @@ class SmartingHomeMeterPanel extends HTMLElement {
     if (txt) txt.addEventListener("click", () => run("txt"));
   }
 
+  _noPowerNote() {
+    if (this._unsigned && this._meterLive()) {
+      return "ustalam kierunek mocy z liczników energii — po restarcie Home Assistant w dzień trwa to około 10 minut";
+    }
+    return `${this._settings.power_entity || "moc faz"} — brak wartości`;
+  }
+
   _updateLive() {
     if (this._view !== "overview" || !this._data) return;
     const root = this.shadowRoot;
@@ -1061,7 +1093,7 @@ class SmartingHomeMeterPanel extends HTMLElement {
         if (noteEl) noteEl.textContent = `${w < 0 ? "oddawanie do sieci · " : ""}${name}`;
       } else {
         valEl.textContent = "—";
-        if (noteEl) noteEl.textContent = `${s.power_entity || "moc faz"} — brak wartości`;
+        if (noteEl) noteEl.textContent = this._noPowerNote();
       }
     }
     const pm = this._pstrykMeter;
@@ -1199,7 +1231,7 @@ class SmartingHomeMeterPanel extends HTMLElement {
       <div class="f" style="grid-column:1/-1"><span>${label}</span>
         <span class="h">${(s[key] || []).map(esc).join(" + ")}</span>
         <button type="button" class="btn" data-clear="${key}" style="align-self:flex-start">Usuń sumę</button></div>` : "";
-    const liveSelects = LIVE_ROLES.map(([role, label, kind, hint]) => `
+    const liveSelects = [...LIVE_ROLES, ...(s.power_sign === "unsigned" ? COUNTER_ROLES : [])].map(([role, label, kind, hint]) => `
       <label class="f">${esc(label)} <span class="h">${esc(hint)}</span>
         <select name="${role}">${this._entityOptions(s[role], KIND_FILTERS[kind])}</select></label>`).join("");
     return `<form id="f">
@@ -1252,15 +1284,16 @@ class SmartingHomeMeterPanel extends HTMLElement {
           <h3>Licznik w rozdzielnicy · pomiar na żywo <small>opcjonalnie · tylko odczyt</small></h3>
           <div class="actions" style="justify-content:flex-start;margin:0 0 10px">
             <button type="button" class="btn" id="detect">🔍 Wykryj licznik</button>
-            <span class="hint" style="margin:0">Shelly EM / 3EM / Pro 3EM, Eastron SDM (Modbus)${s.meter_device ? ` · teraz: <b>${esc(s.meter_device)}</b>` : ""}</span>
+            <span class="hint" style="margin:0">Shelly EM / 3EM / Pro 3EM, Eastron SDM (Modbus), liczniki Tuya${s.meter_device ? ` · teraz: <b>${esc(s.meter_device)}</b>` : ""}</span>
           </div>
           <div id="detect-out">${this._detectHtml()}</div>
           <div class="grid2">
             ${liveSelects}
-            <label class="f">Znak mocy licznika <span class="h">Shelly i Eastron: pobór dodatni</span>
+            <label class="f">Znak mocy licznika <span class="h">Shelly i Eastron: pobór dodatni · Tuya: bez znaku</span>
               <select name="power_sign">
-                <option value="import_positive"${s.power_sign !== "export_positive" ? " selected" : ""}>pobór dodatni, oddawanie ujemne</option>
+                <option value="import_positive"${!["export_positive", "unsigned"].includes(s.power_sign) ? " selected" : ""}>pobór dodatni, oddawanie ujemne</option>
                 <option value="export_positive"${s.power_sign === "export_positive" ? " selected" : ""}>oddawanie dodatnie, pobór ujemny</option>
+                <option value="unsigned"${s.power_sign === "unsigned" ? " selected" : ""}>bez znaku — kierunek z liczników energii</option>
               </select></label>
             <label class="f">Źródło napięć (raport, alert) <span class="h">bez falownika zawsze licznik</span>
               <select name="voltage_source">
@@ -1319,11 +1352,26 @@ class SmartingHomeMeterPanel extends HTMLElement {
     }).join("");
   }
 
+  _applyProposal(s, p, roles) {
+    roles.forEach((role) => {
+      s[role] = p.mapping[role];
+      // A summed import / export replaces the single statistic and the other way round
+      if (role === "import_stats") s.energy_stat = "";
+      if (role === "export_stats") s.export_stat = "";
+      if (role === "energy_stat") s.import_stats = [];
+      if (role === "export_stat") s.export_stats = [];
+    });
+    if (roles.some((r) => /^power_(entity|l\d)$/.test(r))) {
+      s.power_sign = p.power_sign || (s.power_sign === "unsigned" ? "import_positive" : s.power_sign);
+    }
+    s.meter_device = p.device_name || p.platform || "";
+  }
+
   _bindSettings() {
     const f = this.shadowRoot.querySelector("#f");
     if (!f) return;
     const fields = ["site_kind", "tariff", "energy_price", "energy_stat", "export_stat", "pv_stat", "reactive_energy_stat",
-      "power_sign", "voltage_source", ...LIVE_ROLES.map((r) => r[0])];
+      "power_sign", "voltage_source", ...[...LIVE_ROLES, ...COUNTER_ROLES].map((r) => r[0])];
     const read = () => {
       const s = this._draft;
       fields.forEach((n) => { if (f.elements[n]) s[n] = f.elements[n].value; });
@@ -1348,6 +1396,7 @@ class SmartingHomeMeterPanel extends HTMLElement {
       this._draft.prices = {}; // new tariff → its own defaults
       this._renderBody();
     });
+    f.elements.power_sign.addEventListener("change", () => { read(); this._renderBody(); }); // shows / hides the counters
     f.elements.site_kind.addEventListener("change", () => { read(); this._renderBody(); });
     f.elements.energy_price.addEventListener("change", () => { read(); this._renderBody(); });
     f.querySelector("#reset").addEventListener("click", () => { read(); this._draft.prices = {}; this._renderBody(); });
@@ -1371,18 +1420,8 @@ class SmartingHomeMeterPanel extends HTMLElement {
       const p = this._detect && this._detect.proposals[Number(b.dataset.apply)];
       if (!p) return;
       read();
-      const s = this._draft;
-      f.querySelectorAll(`input[data-prop="${b.dataset.apply}"]`).forEach((c) => {
-        if (!c.checked) return;
-        const role = c.dataset.role;
-        s[role] = p.mapping[role];
-        // A summed import / export replaces the single statistic and the other way round
-        if (role === "import_stats") s.energy_stat = "";
-        if (role === "export_stats") s.export_stat = "";
-        if (role === "energy_stat") s.import_stats = [];
-        if (role === "export_stat") s.export_stats = [];
-      });
-      s.meter_device = p.device_name || p.platform || "";
+      this._applyProposal(this._draft, p, [...f.querySelectorAll(`input[data-prop="${b.dataset.apply}"]`)]
+        .filter((c) => c.checked).map((c) => c.dataset.role));
       this._detect = null;
       this._renderBody();
     }));

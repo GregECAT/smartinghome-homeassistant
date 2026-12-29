@@ -131,8 +131,10 @@ from .battery_capacity import CAPACITY_KEY, battery_capacity_kwh, state_capacity
 from .alert_engine import Alert, AlertEngine
 from .energy_ledger import EnergyLedger, Sample
 from .load_forecast import LoadForecaster
+from .meter_device import num, to_base
 from .pv_forecast import PVForecaster
 from .settings_io import read_async as settings_read_async
+from . import unsigned_meter
 from .license import LicenseManager
 from .weather_sources import discover_station
 
@@ -255,17 +257,43 @@ def has_grid_meter(hass: HomeAssistant, sensor_map: dict[str, Any], brand: str =
     A meter that is silent for a while still is one; without any, the import, the export and
     the use of the house are unknown — not zero.
     """
-    for key in ("grid_power", "load_power", "current_l1", "current_l2", "current_l3"):
-        entity_id = sensor_map.get(key)
-        if entity_id and (
-            hass.states.get(entity_id) is not None or er.async_get(hass).async_get(entity_id) is not None
-        ):
-            return True
+    if any(_exists(hass, sensor_map.get(k)) for k in (
+            "grid_power", "load_power", "current_l1", "current_l2", "current_l3")):
+        return True
     if brand == INVERTER_BRAND_GROWATT:
         from . import growatt_ha
 
         return growatt_ha.has_grid_meter(hass)
     return False
+
+
+def _exists(hass: HomeAssistant, entity_id: str | None) -> bool:
+    return bool(entity_id) and (
+        hass.states.get(entity_id) is not None or er.async_get(hass).async_get(entity_id) is not None)
+
+
+def connect_unsigned_meter(
+    hass: HomeAssistant, sensor_map: dict[str, Any], meter: dict[str, Any] | None, brand: str = ""
+) -> bool:
+    """Is a meter without a sign (settings "meter") the one that measures the grid here?
+
+    Not when another source knows the direction. Its two counters go to the sensor map as the import
+    and the export.
+    """
+    if not any(_exists(hass, e) for e in unsigned_meter.power_entities(meter).values()):
+        return False
+    own = {str(v) for k, v in (meter or {}).items() if v and k.startswith(("power_", "current_"))}
+    # Its own readings mapped as the grid power are no other source — they have no sign
+    others = {k: v for k, v in sensor_map.items() if v not in own and k != "load_power"}
+    if has_grid_meter(hass, others, brand):
+        return False
+    for key in ("grid_power", "power_l1", "power_l2", "power_l3"):
+        if sensor_map.get(key) in own:
+            sensor_map[key] = ""
+    for key, entity_id in zip(("total_energy_import", "total_energy_export"), unsigned_meter.counters(meter)):
+        if not _exists(hass, sensor_map.get(key)):
+            sensor_map[key] = entity_id
+    return True
 
 
 def build_sensor_map(
@@ -339,6 +367,12 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Coordinator for Smarting HOME data updates."""
 
     _capacity_reading: tuple[str, Any] = ("", None)  # entity of the battery capacity, its last usable state
+    # Grid meter without a sign (unsigned_meter.py): phase → entity, {} — none; is it the one that
+    # measures the grid here (else only the "Energia i koszty" panel shows it)
+    _unsigned: dict[str, str] = {}
+    _unsigned_grid = False
+    _unsigned_key: tuple[Any, ...] = ()
+    _meter_live: dict[str, Any] | None = None
 
     def __init__(
         self,
@@ -540,12 +574,13 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # Re-resolve sensor map each cycle — inverter entities may load after us
             self._sensor_map = build_sensor_map(self.hass, self.entry.data)
 
-            await self._async_update_grid_totals_baseline()
-
             try:
                 await self._async_refresh_settings()
             except Exception as settings_err:  # noqa: BLE001 — never break the cycle
                 _LOGGER.warning("Reading the panel settings failed: %s", settings_err)
+            self._connect_meter()
+
+            await self._async_update_grid_totals_baseline()
 
             # Read all source sensors
             raw = self._read_source_sensors()
@@ -563,9 +598,9 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 await self._async_update_ledger(raw, computed)
             except Exception as ledger_err:  # noqa: BLE001 — never break the cycle
                 _LOGGER.warning("Energy ledger update failed: %s", ledger_err, exc_info=True)
-            computed["grid_metered"] = has_grid_meter(
-                self.hass, self._sensor_map, self.entry.data.get(CONF_INVERTER_BRAND, ""))
+            computed["grid_metered"] = self._grid_metered()
             self._hide_unmeasured(computed)
+            self._publish_meter(computed)
             pump = heat_pump_manager(self.hass)
             computed["heat_pump"] = pump.brief() if pump is not None else None
 
@@ -694,6 +729,60 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def forget_settings(self) -> None:
         """Something was saved in the panel: the next cycle reads the settings again."""
         self._forecast_settings_ts = 0.0
+
+    # ── Grid meter without a sign ────────────────────────────────
+
+    @property
+    def meter_settings(self) -> dict[str, Any]:
+        """Settings "meter" of the panel."""
+        return self._forecast_settings.get("meter") or {}
+
+    def _connect_meter(self) -> None:
+        cfg = self.meter_settings
+        self._unsigned = unsigned_meter.power_entities(cfg)
+        self._unsigned_grid = connect_unsigned_meter(
+            self.hass, self._sensor_map, cfg, self.entry.data.get(CONF_INVERTER_BRAND, ""))
+        key = (*self._unsigned.items(), *unsigned_meter.counters(cfg)) if self._unsigned else ()
+        if key != self._unsigned_key:  # another meter: what was learned about the old one is not true
+            self._unsigned_key, self._unsigned_meter = key, unsigned_meter.UnsignedMeter()
+
+    def _grid_metered(self) -> bool:
+        return self._unsigned_grid or has_grid_meter(
+            self.hass, self._sensor_map, self.entry.data.get(CONF_INVERTER_BRAND, ""))
+
+    def _read_unsigned_meter(self, data: dict[str, Any]) -> None:
+        """Grid power (+ export / − import) of a meter that shows only how much flows."""
+        self._meter_live = None
+        if not self._unsigned:
+            return
+        now, meter = time.time(), self._unsigned_meter
+        for counter, entity_id in zip(
+                (meter.imported, meter.exported), unsigned_meter.counters(self.meter_settings)):
+            state = self.hass.states.get(entity_id) if entity_id else None
+            if state is None:
+                continue
+            changed = getattr(state, "last_changed", None)
+            counter.feed(changed.timestamp() if changed else now,
+                         to_base(num(state.state), state.attributes.get("unit_of_measurement"), "energy"), now)
+        supply = num(data.get(SENSOR_PV_POWER))
+        if supply is not None:
+            supply += max(_safe_float(data.get(SENSOR_BATTERY_POWER)), 0.0)  # + discharge
+        elif is_grid_only(self.entry.data) and not meter.exported.rate_w(now):
+            supply = 0.0  # no inverter and nothing sold: the house buys
+        self._meter_live = live = meter.read(now, {p: self._read_power(e) for p, e in self._unsigned.items()}, supply)
+        if not self._unsigned_grid:
+            return
+        data[SENSOR_GRID_POWER_TOTAL] = None if live["grid_w"] is None else str(live["grid_w"])
+        for phase, canonical in zip(
+                unsigned_meter.PHASES, (SENSOR_GRID_POWER_L1, SENSOR_GRID_POWER_L2, SENSOR_GRID_POWER_L3)):
+            watts = live["phases"].get(phase)
+            data[canonical] = None if watts is None else str(watts)
+
+    def _publish_meter(self, computed: dict[str, Any]) -> None:
+        """The live reading for the panel; a direction not known yet is not 0 W."""
+        computed["meter_live"] = self._meter_live
+        if self._unsigned_grid and self._meter_live["grid_w"] is None:
+            computed.update(grid_import_power=None, grid_export_power=None)
 
     def _battery_capacity_kwh(self) -> float:
         """Capacity of this battery; a mapped entity silent for a while keeps its last value."""
@@ -1284,6 +1373,8 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if data.get(SENSOR_PV_POWER) is None and _inverter_asleep(self.hass):
                 data[SENSOR_PV_POWER] = "0"
 
+        self._read_unsigned_meter(data)
+
         # Pass 3: Synthetic sensors — compute missing grid/load from available data
         # Sofar/Solarman has no dedicated grid_power or load_power sensor.
         # grid_power = sum(V_phase * I_pcc) per phase (PCC = Point of Common Coupling)
@@ -1318,7 +1409,8 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # positive = discharge, negative = charge
 
         # ── Synthetic grid_power from V × I per phase ──
-        if data.get(SENSOR_GRID_POWER_TOTAL) is None:
+        # (a meter without a sign has none in its currents either — its unknown stays unknown)
+        if data.get(SENSOR_GRID_POWER_TOTAL) is None and not self._unsigned_grid:
             v_keys = ["voltage_l1", "voltage_l2", "voltage_l3"]
             i_keys = ["current_l1", "current_l2", "current_l3"]
             grid_total = 0.0

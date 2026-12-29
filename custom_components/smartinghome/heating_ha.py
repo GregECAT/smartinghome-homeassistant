@@ -51,6 +51,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dis
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.util import dt as dt_util
 
+from . import breakers
 from . import heating_advisor as adv
 from . import heating_control as hc
 from . import heating_model as hm
@@ -679,11 +680,16 @@ class HeatingManager:
         if not on_sw:
             return False
         if off_sw:      # interlock: the other direction is off first
-            await self.hass.services.async_call("homeassistant", "turn_off", {"entity_id": off_sw}, blocking=True)
-        await self.hass.services.async_call("homeassistant", "turn_on", {"entity_id": on_sw}, blocking=True)
-        self._schedule_stop(cmd.seconds, lambda: self.hass.services.async_call(
-            "homeassistant", "turn_off", {"entity_id": on_sw}, blocking=True))
+            await self._turn("off", off_sw)
+        await self._turn("on", on_sw)
+        self._schedule_stop(cmd.seconds, lambda: self._turn("off", on_sw))
         return True
+
+    async def _turn(self, state: str, entity_id: str | list[str]) -> None:
+        """Every relay of this module; ValueError for the main breaker of the house (breakers.py)."""
+        ids = breakers.allowed(self.hass, entity_id)
+        await self.hass.services.async_call(
+            "homeassistant", f"turn_{state}", {"entity_id": entity_id if isinstance(entity_id, str) else ids}, blocking=True)
 
     async def _valve_stop(self) -> bool:
         cfg = self.cfg
@@ -699,7 +705,7 @@ class HeatingManager:
         if cfg["valve_type"] == "switches":
             ids = [e for e in (cfg["valve_open_switch"], cfg["valve_close_switch"]) if e]
             if ids:
-                await self.hass.services.async_call("homeassistant", "turn_off", {"entity_id": ids}, blocking=True)
+                await self._turn("off", ids)
                 return True
         return False
 
@@ -708,8 +714,7 @@ class HeatingManager:
         entity = self.cfg["entities"]["dhw_pump_switch" if dhw else "pump_switch"]
         name = "Pompa CWU" if dhw else "Pompa CO"
         try:
-            await self.hass.services.async_call("homeassistant", "turn_on" if state == "on" else "turn_off",
-                                                {"entity_id": entity}, blocking=True)
+            await self._turn("on" if state == "on" else "off", entity)
         except Exception as err:  # noqa: BLE001
             self._log(f"⚠️ {name} nie przyjęła polecenia ({state}): {err}", now)
             return False
@@ -749,7 +754,7 @@ class HeatingManager:
             return info
         name = f"{self.cfg['fan_name']} — wentylator"
         try:
-            await self.hass.services.async_call("homeassistant", f"turn_{want}", {"entity_id": fan}, blocking=True)
+            await self._turn(want, fan)
         except Exception as err:  # noqa: BLE001 — retried from the tick
             self._fan_retry = time.monotonic() + FAN_RETRY_S
             if not self._fan_failed:
@@ -1591,7 +1596,7 @@ async def ws_heating_save(hass: HomeAssistant, connection, msg: dict[str, Any]) 
                                                          "(dzień, noc, obniżenia); resztę ustawień zmienia administrator")
         return
     manager = _manager_or_error(hass, connection, msg)
-    if manager is None:
+    if manager is None or breakers.reject(hass, connection, msg["id"], {SETTINGS_KEY: updates}):
         return
     await manager.async_save(updates)
     connection.send_result(msg["id"], manager.ws_payload(admin))

@@ -12,7 +12,7 @@
   <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-Custom-41BDF5?style=for-the-badge&logo=homeassistantcommunitystore&logoColor=white" alt="HACS" /></a>
   <a href="https://www.home-assistant.io"><img src="https://img.shields.io/badge/Home%20Assistant-2025.1+-18BCF2?style=for-the-badge&logo=homeassistant&logoColor=white" alt="Home Assistant" /></a>
   <a href="https://smartinghome.pl"><img src="https://img.shields.io/badge/License-Commercial-E74C3C?style=for-the-badge&logo=keycdn&logoColor=white" alt="License" /></a>
-  <img src="https://img.shields.io/badge/Version-1.126.0-2ECC71?style=for-the-badge" alt="Version" />
+  <img src="https://img.shields.io/badge/Version-1.127.0-2ECC71?style=for-the-badge" alt="Version" />
   <img src="https://img.shields.io/badge/Python-3.11+-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python" />
 </p>
 
@@ -269,6 +269,9 @@ and shows:
 - **Daily consumption** and **average day profile** (working vs free days, Polish public holidays included)
 - **Peak vs contracted power** — whether the contracted power (C tariffs) can be lowered
 - **Live power and power factor (cos φ)** from a meter such as **Shelly Pro 3EM** — the early warning for capacitive reactive energy charges
+- **Tuya meters and breakers with a meter** (v1.127.0+) — found automatically. Many of them report power without a sign, so the direction (import / export) comes from their two energy counters: choose **„bez znaku — kierunek z liczników energii”** in the meter settings. Right after a change of direction the reading may be off for up to a few minutes
+
+> ⛔ **Main breaker.** A Tuya breaker on the grid connection is an ordinary switch in Home Assistant — switched off, it takes the whole house offline, with the router and Home Assistant itself. Smarting HOME never sends it a command, never offers it as a load, never shows it to the AI and gives it no tile. Any switch named „Wyłącznik główny” is treated the same way.
 
 ### Automatic — „Dom / Biuro” panel (v1.64.0+)
 

@@ -105,6 +105,13 @@ function store(key, value) {
   return null;
 }
 
+// Breakers of the distribution board (breakers.py): the main one is never offered, the others say what they are
+const breakersOf = (states) => {
+  const id = Object.keys(states || {}).find((x) => x.startsWith("sensor.") && x.endsWith("_sensor_map"));
+  const { main = [], other = [] } = (id && states[id].attributes.breakers) || {};
+  return { main, note: (e) => (main.includes(e) ? " — wyłącznik główny domu, nie wybieraj" : other.includes(e) ? " — wyłącznik w rozdzielnicy" : "") };
+};
+
 class SmartingHomeHeatPumpPanel extends HTMLElement {
   constructor() {
     super();
@@ -899,10 +906,12 @@ class SmartingHomeHeatPumpPanel extends HTMLElement {
   // ── settings ─────────────────────────────────────────────────────────────
   _options(role, value) {
     const spec = this._data.roles[role] || {}, units = spec.units;
+    const breakers = breakersOf(this._hass.states);
     const list = Object.entries(this._hass.states || {}).filter(([id, st]) => {
+      if (id !== value && breakers.main.includes(id)) return false;
       if (!(spec.domains || []).includes(id.split(".")[0]) || id.startsWith("sensor.smartinghome_")) return false;
       return !units || units.includes(String((st.attributes || {}).unit_of_measurement || "").toLowerCase());
-    }).map(([id, st]) => [id, (st.attributes || {}).friendly_name || id]).sort((a, b) => a[1].localeCompare(b[1], "pl"));
+    }).map(([id, st]) => [id, ((st.attributes || {}).friendly_name || id) + breakers.note(id)]).sort((a, b) => a[1].localeCompare(b[1], "pl"));
     if (value && !list.some(([id]) => id === value)) list.unshift([value, (this._data.names || {})[value] || value]);
     return list;
   }

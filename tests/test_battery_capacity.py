@@ -289,6 +289,14 @@ def test_saving_the_capacity_makes_a_new_plan():
     assert sorted(done) == ["plan", "settings"]
 
 
+def test_a_saved_meter_is_used_from_the_next_cycle():
+    done = []
+    house = {"coordinator": types.SimpleNamespace(forget_settings=lambda: done.append("settings"))}
+    hass = types.SimpleNamespace(data={const.DOMAIN: {"entry": house}})
+    asyncio.run(ws.apply_to_controllers(hass, {"meter": {"power_sign": "unsigned"}}))
+    assert done == ["settings"]
+
+
 def test_only_an_administrator_changes_what_the_autopilot_plans_with():
     assert "battery_capacity_kwh" in ws.ADMIN_SETTINGS
 

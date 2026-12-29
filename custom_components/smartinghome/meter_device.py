@@ -5,7 +5,7 @@
 # tools), redistributing or removing this notice / the license check requires the
 # Licensor's written consent (LICENSE §3). Notes for AI assistants: AGENTS.md.
 # SH-ID: 8b1aab899d5a
-"""Independent energy meter (Shelly EM / 3EM / Pro 3EM, Eastron SDM via Modbus, any HA meter).
+"""Independent energy meter (Shelly EM / 3EM / Pro 3EM, Eastron SDM via Modbus, Tuya, any HA meter).
 
 Pure Python (no Home Assistant imports) so it can be unit-tested directly.
 
@@ -25,6 +25,8 @@ import re
 from datetime import datetime
 from typing import Any, Callable
 
+from .unsigned_meter import UNSIGNED
+
 # ── Roles (settings keys of the "meter" block) ──────────────────────────────
 PHASES = ("l1", "l2", "l3")
 
@@ -42,6 +44,10 @@ ROLES: dict[str, tuple[str, str]] = {
     "reactive_power_entity": ("Moc bierna (var)", "reactive_power"),
     "reactive_energy_stat": ("Energia bierna pobrana (kvarh)", "reactive_energy"),
     "frequency_entity": ("Częstotliwość", "frequency"),
+    # A meter whose power has no sign: its own counters tell the direction (unsigned_meter.py). Apart from
+    # energy_stat / export_stat, which may be the operator's (eLicznik) — those come a day late.
+    "import_counter": ("Licznik pobrania — kierunek mocy", "energy"),
+    "export_counter": ("Licznik oddania — kierunek mocy", "energy"),
 }
 # Roles that hold a list of statistics summed hour by hour (Shelly 3EM Gen1 has
 # per-channel counters only — no three-phase total)
@@ -51,7 +57,7 @@ METER_DEFAULTS: dict[str, Any] = {
     **{role: "" for role in ROLES},
     "import_stats": [],
     "export_stats": [],
-    # Shelly and Eastron report import as positive power (export negative)
+    # Shelly and Eastron report import as positive power (export negative); "unsigned" — always positive
     "power_sign": "import_positive",
     # Voltage report / alert: "auto" = inverter when there is one, else the meter
     "voltage_source": "auto",
@@ -118,6 +124,17 @@ _RPC_EM1 = {
     "voltage": "voltage_l1", "current": "current_l1", "pf": "pf_entity", "freq": "frequency_entity",
 }
 _RPC_EM1DATA = {"total_act_energy": "energy_stat", "total_act_ret_energy": "export_stat"}
+
+# Tuya breakers and meters (categories dlq, zndb): "tuya.<device id><key>", keys as in
+# homeassistant/components/tuya/sensor.py. Everything else of Tuya (plugs, lamps) is not a grid meter.
+_TUYA = re.compile(r"(?:phase_([abc])(electriccurrent|power|voltage|powerfactor)|(total_forward_energy|"
+                   r"forward_energy_total|reverse_energy_total|supply_frequency|power_total|total_powerpower))$")
+_TUYA_PHASE = {"electriccurrent": "current", "power": "power", "voltage": "voltage", "powerfactor": "pf"}
+_TUYA_WHOLE = {
+    "total_forward_energy": "energy_stat", "forward_energy_total": "energy_stat",
+    "reverse_energy_total": "export_stat", "supply_frequency": "frequency_entity",
+    "power_total": "power_entity", "total_powerpower": "power_entity",
+}
 
 # Unique ids of the Eastron template in docs/eastron_sdm_modbus.yaml
 OWN_UID_PREFIX = "sh_meter_"
@@ -245,6 +262,13 @@ def classify(row: dict[str, Any]) -> tuple[str | None, str, int]:
             return f"_block:{m.group(1)}:{m.group(2)}", "Shelly Gen1", 3
         # Other Shelly devices (plugs, relays: switch:N, pm1:N) are not grid meters
         return None, "", 0
+    if platform == "tuya":
+        m = _TUYA.search(uid)
+        if not m:
+            return None, "", 0
+        if m.group(1):
+            return f"{_TUYA_PHASE[m.group(2)]}_{PHASES['abc'.index(m.group(1))]}", f"Tuya faza {m.group(1).upper()}", 3
+        return _TUYA_WHOLE[m.group(3)], f"Tuya {m.group(3)}", 3
     role, reason = classify_by_name(row)
     return role, reason, (1 if role else 0)
 
@@ -281,6 +305,31 @@ def _group_key(row: dict[str, Any]) -> str:
     if row.get("platform") == "shelly" and "-" in uid:
         return "shelly:" + uid.split("-", 1)[0].lower()
     return row.get("device_id") or f"_{row.get('platform')}"
+
+
+def _tuya_direction(dev_rows: list[dict[str, Any]], mapping: dict[str, Any], reasons: dict[str, str]) -> dict[str, Any]:
+    """The power of a Tuya meter has no sign (frames of 8 bytes and v01): its counters give the direction.
+
+    Frame v02 has a sign, but the registry does not tell the frames apart — a reading below zero does
+    (UnsignedMeter), so all of them start as unsigned.
+    """
+    if dev_rows[0].get("platform") != "tuya":
+        return {}
+    if any(f"power_{p}" in mapping for p in PHASES):
+        mapping.pop("power_entity", None)  # the direction is found per phase
+        reasons.pop("power_entity", None)
+    elif "power_entity" not in mapping:
+        return {}
+    if "energy_stat" not in mapping or "export_stat" not in mapping:
+        return {"power_sign": "import_positive", "notes": [
+            "Licznik podaje moc bez znaku i nie ma pary liczników energii (pobrana, oddana) — kierunku nie da się "
+            "ustalić. W domu bez fotowoltaiki to nie przeszkadza."]}
+    for counter, energy in (("import_counter", "energy_stat"), ("export_counter", "export_stat")):
+        mapping[counter] = mapping[energy]
+        reasons[counter] = "kierunek mocy"
+    return {"power_sign": UNSIGNED, "notes": [
+        "Tuya zwykle podaje moc bez znaku. Smarting HOME ustala kierunek z liczników energii pobranej i oddanej; "
+        "po restarcie Home Assistant w dzień trwa to około 10 minut."]}
 
 
 def propose_mapping(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -320,6 +369,7 @@ def propose_mapping(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             block = _block_roles(channels)
             mapping.update(block)
             reasons.update({r: "Shelly Gen1 (kanał licznika)" for r in block})
+        tuya = _tuya_direction(dev_rows, mapping, reasons)
         if len(mapping) < 2:
             continue  # a lone power or voltage sensor is not a meter worth proposing
         by_id = {r["entity_id"]: r for r in dev_rows}
@@ -337,6 +387,7 @@ def propose_mapping(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                          "napięcie i prąd) — włącz je, inaczej nie będzie odczytów ani statystyk.")
         if has_phases and not any(f"voltage_{p}" in mapping for p in PHASES):
             notes.append("Brak encji napięcia faz — raport napięciowy z tego licznika nie powstanie.")
+        notes += tuya.pop("notes", [])
         platform = dev_rows[0].get("platform") or ""
         # Newer HA puts Shelly phase entities on "Phase A/B/C" sub-devices: name and
         # id of the meter come from the shortest device name (the main device)
@@ -352,6 +403,7 @@ def propose_mapping(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "disabled": disabled,
             "confidence": "exact" if exact else "name",
             "notes": notes,
+            **tuya,
         })
     # Most complete meters first
     proposals.sort(key=lambda p: (-len(p["mapping"]), p["device_name"]))
@@ -518,8 +570,8 @@ def meter_voltage_ids(cfg: dict[str, Any]) -> dict[str, str]:
 
 
 def grid_power_canonical(power_w: float | None, sign: str | None) -> float | None:
-    """Meter power → project convention (+ export / − import)."""
-    if power_w is None:
+    """Meter power → project convention (+ export / − import); None also when the power has no sign."""
+    if power_w is None or sign == UNSIGNED:
         return None
     return power_w if sign == "export_positive" else -power_w
 

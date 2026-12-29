@@ -30,6 +30,7 @@ from . import meter_device as md
 from . import meter_house as mh
 from . import meter_tariffs as mt
 from .const import DOMAIN, has_battery
+from .unsigned_meter import UNSIGNED
 
 SETTINGS_KEY = "meter"
 DEFAULT_METER_SETTINGS: dict[str, Any] = {
@@ -179,7 +180,7 @@ async def ws_meter_sources(hass: HomeAssistant, connection, msg: dict[str, Any])
 
 
 # Integrations whose entities the "Wykryj licznik" button looks at
-DETECT_PLATFORMS = ("shelly", "modbus")
+DETECT_PLATFORMS = ("shelly", "modbus", "tuya")
 
 
 @websocket_api.websocket_command({vol.Required("type"): "smartinghome/meter/detect"})
@@ -751,7 +752,7 @@ def _reactive_hours(
     if react_kvarh and imp:
         q = dict(react_kvarh)
         return [(t, k, q[t]) for t, k in imp if t in q], "energy"
-    if p_mean and q_mean:
+    if p_mean and q_mean and cfg.get("power_sign") != UNSIGNED:
         q = dict(q_mean)
         rows = []
         for t, p_w in p_mean:

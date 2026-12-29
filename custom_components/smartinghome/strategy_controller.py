@@ -26,7 +26,7 @@ from typing import Any, TYPE_CHECKING
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
-from . import managed_loads
+from . import breakers, managed_loads
 from .pl_holidays import tariff_weekday
 from .weather_sources import outdoor_temp
 from .boiler_surplus import BoilerInput, BoilerSurplus
@@ -1480,6 +1480,7 @@ class StrategyController:
         if time.time() - self._guard_cfg_ts > 300:
             settings = await read_async(self.hass)
             if settings:  # an unreadable file must not drop the devices
+                settings = breakers.without_main(self.hass, settings)
                 guard.configure(settings.get("peak_load_control"))
                 if not self._guard_restored:
                     # switched off before a restart → still ours to switch back on
@@ -1678,6 +1679,7 @@ class StrategyController:
         if not settings:
             return  # nothing saved yet, or an unreadable file: keep the loads we have
         self._loads_cfg_ts = time.time()
+        settings = breakers.without_main(self.hass, settings)
         boiler, em = self._boiler, self._em
         loads = managed_loads.resolve(settings)
         old_boiler, cascade = boiler.entity, []
@@ -1698,6 +1700,8 @@ class StrategyController:
         em.boiler_owned_elsewhere = boiler.enabled
 
     async def _release_load(self, domain: str, entity_id: str) -> None:
+        if breakers.is_main(self.hass, entity_id):
+            return
         _LOGGER.info("Load %s is no longer used — switching it off", entity_id)
         try:
             await self.hass.services.async_call(domain, "turn_off", {"entity_id": entity_id})

@@ -410,10 +410,13 @@ class SmartingHomePanel extends HTMLElement {
   _loadOptions(current, domains = 'switch|input_boolean', none = '— nie wybrano —') {
     const states = this._hass?.states || {};
     const skip = /blokada|child|lock|indicator|status_light|overlay|sound|motion|smarting|hems|homekit/i;
+    const map = Object.keys(states).find(k => k.startsWith('sensor.') && k.endsWith('_sensor_map'));
+    const { main = [], other = [] } = states[map]?.attributes?.breakers || {};  // see breakers.py
     const others = Object.keys(states).sort()
-      .filter(k => new RegExp(`^(${domains})\\.`).test(k) && !skip.test(k) && k !== current);
+      .filter(k => new RegExp(`^(${domains})\\.`).test(k) && !skip.test(k) && !main.includes(k) && k !== current);
     return [...(none && current ? [''] : []), current, ...others].map(e => {
-      const label = e ? `${states[e]?.attributes?.friendly_name || e} (${e})` : none;
+      const note = main.includes(e) ? ' — wyłącznik główny domu, nie wybieraj' : other.includes(e) ? ' — wyłącznik w rozdzielnicy' : '';
+      const label = e ? `${states[e]?.attributes?.friendly_name || e} (${e})${note}` : none;
       return `<option value="${this._esc(e)}"${e === current ? ' selected' : ''}>${this._esc(label)}</option>`;
     }).join('');
   }
@@ -15595,7 +15598,7 @@ class SmartingHomePanel extends HTMLElement {
             <!-- ℹ️ Info -->
             <div class="card" style="grid-column: 1 / -1">
               <div class="card-title">ℹ️ Informacje</div>
-              <div class="dr"><span class="lb">Wersja integracji</span><span class="vl">1.126.0</span></div>
+              <div class="dr"><span class="lb">Wersja integracji</span><span class="vl">1.127.0</span></div>
               <div class="dr"><span class="lb">Ścieżka zdjęć</span><span class="vl" style="font-size:10px">/config/www/smartinghome/</span></div>
               <div class="dr"><span class="lb">Dokumentacja</span><span class="vl"><a href="https://smartinghome.pl/hems/" target="_blank" style="color:#00d4ff">smartinghome.pl/hems</a></span></div>
               <div class="dr"><span class="lb">Wsparcie</span><span class="vl"><a href="https://github.com/GregECAT/smartinghome-homeassistant/issues" target="_blank" style="color:#00d4ff">GitHub Issues</a></span></div>
