@@ -102,3 +102,20 @@ def test_the_alerts_get_no_invented_direction():
 @pytest.mark.parametrize("role", ["import_counter", "export_counter"])
 def test_the_counters_are_settings_of_the_meter(role):
     assert role in md.ROLES and mws.DEFAULT_METER_SETTINGS[role] == ""
+
+
+def test_the_main_panel_shows_the_phases_of_a_meter_without_a_sign():
+    """Their own readings have no sign and are not mapped: the phases come from what the coordinator worked out."""
+    from test_panel_no_battery import _node as panel
+
+    script = """
+      const p = make({}); delete p._nm;
+      p._discoverSensorMap = () => {}; p._sensorMapEntity = 'sensor.map'; p._m = k => ({ power_l3: 'sensor.own' })[k] || '';
+      const details = %s;
+      p._hass = { states: {
+        'sensor.map': { attributes: { entity_ids: { synthetic_grid_power: 'sensor.g' } } },
+        'sensor.g': { state: '-900', attributes: { details } }, 'sensor.own': { state: '7', attributes: {} } } };
+      return [1, 2, 3].map(i => p._nm(`power_l${i}`));"""
+    assert panel(script % '{ grid_w: -900, phases: { l1: 100, l2: -1000, l3: 5 } }') == [100, -1000, 7]
+    assert panel(script % '{ grid_w: null, phases: { l1: null, l2: null, l3: null } }') == [None, None, 7]
+    assert panel(script % 'undefined') == [None, None, 7]     # a meter that knows the direction

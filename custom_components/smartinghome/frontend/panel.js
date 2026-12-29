@@ -578,6 +578,10 @@ class SmartingHomePanel extends HTMLElement {
       const synth = this._shN(syntheticMap[k]);
       if (synth !== null) return synth;
     }
+    // A grid meter without a sign: the phases with the direction the coordinator worked out (+ export / − import)
+    if (/^power_l[123]$/.test(k)) {
+      return this._hass?.states?.[this._shId('synthetic_grid_power')]?.attributes?.details?.phases?.[k.slice(6)] ?? null;
+    }
     return native;
   }
   /* ── Smarting HOME integration entities ─────────
@@ -15598,7 +15602,7 @@ class SmartingHomePanel extends HTMLElement {
             <!-- ℹ️ Info -->
             <div class="card" style="grid-column: 1 / -1">
               <div class="card-title">ℹ️ Informacje</div>
-              <div class="dr"><span class="lb">Wersja integracji</span><span class="vl">1.127.0</span></div>
+              <div class="dr"><span class="lb">Wersja integracji</span><span class="vl">1.127.1</span></div>
               <div class="dr"><span class="lb">Ścieżka zdjęć</span><span class="vl" style="font-size:10px">/config/www/smartinghome/</span></div>
               <div class="dr"><span class="lb">Dokumentacja</span><span class="vl"><a href="https://smartinghome.pl/hems/" target="_blank" style="color:#00d4ff">smartinghome.pl/hems</a></span></div>
               <div class="dr"><span class="lb">Wsparcie</span><span class="vl"><a href="https://github.com/GregECAT/smartinghome-homeassistant/issues" target="_blank" style="color:#00d4ff">GitHub Issues</a></span></div>
