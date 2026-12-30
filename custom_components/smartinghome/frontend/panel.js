@@ -621,13 +621,35 @@ class SmartingHomePanel extends HTMLElement {
     return this._nm("pv_power") === null && !!this._hass?.states?.[this._m("pv_power")]
       && this._hass.states["sun.sun"]?.state === "above_horizon";
   }
-  _pvText() { return this._pvSilent ? "—" : this._pw(this._nm("pv_power") || 0); }
+  // A grid meter without a sign whose counters have not told the direction yet (after a restart in daylight)
+  get _gridWaiting() {
+    return this._nm("grid_power") === null
+      && this._hass?.states?.[this._shId("synthetic_grid_power")]?.attributes?.details?.direction === null;
+  }
+  // What the roof surely gives while the inverter is silent: without a battery all that is sold comes from it
+  get _pvLeast() { return this._pvSilent && !this._hasBattery ? Math.max(this._nm("grid_power") || 0, 0) : 0; }
+  _pvText() {
+    if (!this._pvSilent) return this._pw(this._nm("pv_power") || 0);
+    return this._pvLeast > 10 ? `≥ ${this._pw(this._pvLeast)}` : "—";
+  }
   // House use worked out from the grid and the production: without the latter it is at least what the house buys
   _loadText() {
+    if (this._gridWaiting && this._nm("load_power") === null) return "—";
     const load = this._nm("load_power") || 0;
     if (!this._pvSilent || this._n(this._m("load_power")) !== null) return this._pw(load);
-    return load > 0 ? `≥ ${this._pw(load)}` : "—";
+    return load > 0 ? `≥ ${this._pw(load)}` : this._nm("grid_power") === null ? "—" : "nieznane";
   }
+  // Why the use of this moment is missing or only a lower limit
+  _loadNote() {
+    if (this._gridWaiting && this._nm("load_power") === null) return "Czekam, aż licznik poda kierunek.";
+    if (!this._hasGridMeter || !this._pvSilent || this._n(this._m("load_power")) !== null) return "";
+    if (this._nm("grid_power") === null) return "";
+    return this._nm("load_power") > 0
+      ? "Tyle dom bierze z sieci. Prądu z paneli nie widać — brak danych z falownika."
+      : "Licznik widzi tylko prąd oddawany do sieci. Zużycie policzę, gdy wrócą dane z falownika.";
+  }
+  // kWh of today's use: with silent hours of the inverter it is the least it was
+  _loadKwhText(kwh) { return kwh > 0 ? `${this._ledgerToday()?.pv_unknown_h > 0 ? "≥ " : ""}${kwh.toFixed(1)}` : "—"; }
   _shN(key) { const id = this._shId(key); return id ? this._n(id) : null; }
   _shS(key) {
     const id = this._shId(key);
@@ -7714,6 +7736,7 @@ class SmartingHomePanel extends HTMLElement {
     const pvAlerts = alerts.filter(a => a.source === 'PV');
     if (pvAlerts.some(a => a.level === 'critical')) scores.pv = 20;
     else if (pvAlerts.some(a => a.level === 'warning')) scores.pv = 60;
+    else if (this._pvSilent) scores.pv = 50;  // nobody knows
     else {
       // Night: PV is OK by default
       const hour = new Date().getHours();
@@ -7898,7 +7921,7 @@ class SmartingHomePanel extends HTMLElement {
     this._setText('at-comm-update', new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
 
     let commStatus = haOnline && pvPower !== null ? 'ok' : (haOnline ? 'warning' : 'critical');
-    let commIssue = commStatus === 'ok' ? '✅ Połączenie stabilne' : (commStatus === 'warning' ? '🟡 Sprawdź Modbus' : '🔴 Brak połączenia HA');
+    let commIssue = commStatus === 'ok' ? '✅ Połączenie stabilne' : (commStatus === 'warning' ? '🟡 Brak danych z falownika — sprawdź jego połączenie' : '🔴 Brak połączenia HA');
     this._setTileStatus('alert-tile-comm', commStatus, 'at-comm-issue', commIssue);
   }
 
@@ -7921,7 +7944,9 @@ class SmartingHomePanel extends HTMLElement {
     if (!container) return;
 
     if (alerts.length === 0) {
-      container.innerHTML = `<div class="alert-empty"><div class="alert-empty-icon">✅</div><div>Brak aktywnych alertów — instalacja działa prawidłowo</div></div>`;
+      const [icon, text] = this._pvSilent ? ['⚫', 'Brak alertów, ale falownik nie podaje danych']
+        : ['✅', 'Brak aktywnych alertów — instalacja działa prawidłowo'];
+      container.innerHTML = `<div class="alert-empty"><div class="alert-empty-icon">${icon}</div><div>${text}</div></div>`;
       if (countEl) countEl.textContent = '0 alertów';
       return;
     }
@@ -8954,8 +8979,10 @@ class SmartingHomePanel extends HTMLElement {
   _updateLivePower() {
     for (const id of ["v-en-pv-power", "v-en-pv-total", "v-en-forecast-now"]) this._setText(id, this._pvText());
     this._setText("v-en-load-power", this._loadText());
-    const silent = this._pvSilent;
-    const surplus = (this._nm("pv_power") || 0) - (this._nm("load_power") || 0);
+    // Without a battery the surplus is what the meter shows, also when the inverter says nothing
+    const byMeter = this._pvSilent && !this._hasBattery && this._nm("grid_power") !== null;
+    const silent = (this._pvSilent && !byMeter) || (this._gridWaiting && this._nm("load_power") === null);
+    const surplus = byMeter ? this._nm("grid_power") : (this._nm("pv_power") || 0) - (this._nm("load_power") || 0);
     for (const id of ["v-surplus", "v-en-surplus"]) {
       this._setText(id, silent ? "—" : `${surplus > 0 ? '+' : ''}${Math.round(surplus)} W`);
       const el = this.shadowRoot.getElementById(id);
@@ -8972,7 +8999,8 @@ class SmartingHomePanel extends HTMLElement {
 
     // PV
     this._setText("v-pv", this._pvText());
-    this._setText("v-pv-today", this._pvSilent ? "brak danych z falownika" : `${this._fm("pv_today")} kWh`);
+    this._setText("v-pv-today", !this._pvSilent ? `${this._fm("pv_today")} kWh`
+      : `brak danych z falownika${this._pvLeast > 10 ? " — tyle na pewno idzie do sieci" : ""}`);
     // PV total kWh summary
     const pvTotalKwhEl = this.shadowRoot.getElementById("v-pv-total-kwh");
     const pvTodayVal = this._nm("pv_today");
@@ -9018,7 +9046,9 @@ class SmartingHomePanel extends HTMLElement {
     const loadTodayVal = this._nm("load_today") || this._s("sensor.today_load") || null;
     if (loadTodayEl) {
       const val = typeof loadTodayVal === 'number' ? loadTodayVal : parseFloat(loadTodayVal);
-      if (!isNaN(val)) loadTodayEl.textContent = `📊 Dziś: ${val.toFixed(1)} kWh`;
+      const note = this._loadNote();
+      loadTodayEl.textContent = note || (isNaN(val) ? "" : `📊 Dziś: ${val.toFixed(1)} kWh`);
+      loadTodayEl.style.color = note ? "#94a3b8" : "#2ecc71";
     }
     // House load per phase (power_l1..3 are inverter/grid phases — not consumption)
     {
@@ -9062,7 +9092,7 @@ class SmartingHomePanel extends HTMLElement {
       const pvToHomePct = loadTotalForPct > 0 ? Math.min(100, (pvToHome / loadTotalForPct) * 100) : 0;
 
       // Update Overview 🏠 Zużycie breakdown
-      this._setText("v-load-day", dayKwh > 0 ? `${dayKwh.toFixed(1)}` : "—");
+      this._setText("v-load-day", this._loadKwhText(dayKwh));
       this._setText("v-load-night", nightKwh > 0 ? `${nightKwh.toFixed(1)}` : "—");
       this._setText("v-load-from-pv", pvToHome > 0 ? `${pvToHome.toFixed(1)} kWh` : "— kWh");
       this._setText("v-load-from-pv-pct", pvToHome > 0 ? `(${pvToHomePct.toFixed(0)}%)` : "");
@@ -9080,8 +9110,9 @@ class SmartingHomePanel extends HTMLElement {
     }
 
     // Grid
-    this._setText("v-grid", this._pw(Math.abs(grid)));
-    this._setText("v-grid-dir", !this._hasGridMeter ? "BRAK LICZNIKA SIECI" : grid > 0 ? "POBÓR Z SIECI" : grid < -10 ? "ODDAWANIE DO SIECI" : "");
+    const waiting = this._gridWaiting;
+    this._setText("v-grid", waiting ? "—" : this._pw(Math.abs(grid)));
+    this._setText("v-grid-dir", !this._hasGridMeter ? "BRAK LICZNIKA SIECI" : waiting ? "CZEKAM NA LICZNIK" : grid > 0 ? "POBÓR Z SIECI" : grid < -10 ? "ODDAWANIE DO SIECI" : "");
     // Grid — prefer SmartingHOME midnight-corrected sensors over raw GoodWe daily
     // Integration's midnight-corrected grid counters (resolved by unique_id, not by suffix —
     // suffix matching used to hit legacy YAML utility meters like sensor.grid_import_daily)
@@ -10085,7 +10116,7 @@ class SmartingHomePanel extends HTMLElement {
       const enDayPct = enTotalLoad > 0 ? (enDayKwh / enTotalLoad) * 100 : 50;
       const enPvHomePct = enTotalLoad > 0 ? Math.min(100, (enHomeFromPv / enTotalLoad) * 100) : 0;
 
-      this._setText("v-en-load-day", enDayKwh > 0 ? enDayKwh.toFixed(1) : "—");
+      this._setText("v-en-load-day", this._loadKwhText(enDayKwh));
       this._setText("v-en-load-night", enNightKwh > 0 ? enNightKwh.toFixed(1) : "—");
       this._setText("v-en-load-from-pv", enHomeFromPv > 0 ? enHomeFromPv.toFixed(1) : "—");
       this._setText("v-en-day-pct", enDayKwh > 0 ? `${enDayPct.toFixed(0)}%` : "—%");
@@ -10300,7 +10331,9 @@ class SmartingHomePanel extends HTMLElement {
       dateStr = `${new Date().getFullYear()}`;
     }
     // Days the ledger only partly saw and periods that began before it are marked
-    if (p === 'day' && !isToday) {
+    const silentH = d.kpi.pv_unknown_h || 0;
+    if (p === 'day' && silentH > 0) dateStr += ` · ⚠️ falownik bez danych przez ${silentH.toFixed(1).replace('.', ',')} h`;
+    else if (p === 'day' && !isToday) {
       const hours = this._histPartialHours(d.kpi);
       if (hours !== null) dateStr += ` · ⚠️ dane z ${hours.toFixed(1).replace('.', ',')} h`;
       else if (d.pvVal === null && d.impVal === null) dateStr += ' · brak danych';
@@ -10318,7 +10351,8 @@ class SmartingHomePanel extends HTMLElement {
     });
 
     // KPI Energy
-    this._setText('hist-pv-val', this._histText(d, d.pvVal, 1, ' kWh', false));
+    // hours with a silent inverter: the production is at least what the meter saw going out
+    this._setText('hist-pv-val', `${d.pvVal !== null && d.kpi.pv_unknown_h > 0 ? '≥ ' : ''}${this._histText(d, d.pvVal, 1, ' kWh', false)}`);
     this._setText('hist-import-val', this._histText(d, d.impVal, 1, ' kWh'));
     this._setText('hist-export-val', this._histText(d, d.expVal, 1, ' kWh'));
     this._setText('hist-selfuse-val', this._histText(d, d.selfUse, 1, ' kWh'));
@@ -15612,7 +15646,7 @@ class SmartingHomePanel extends HTMLElement {
             <!-- ℹ️ Info -->
             <div class="card" style="grid-column: 1 / -1">
               <div class="card-title">ℹ️ Informacje</div>
-              <div class="dr"><span class="lb">Wersja integracji</span><span class="vl">1.127.2</span></div>
+              <div class="dr"><span class="lb">Wersja integracji</span><span class="vl">1.127.3</span></div>
               <div class="dr"><span class="lb">Ścieżka zdjęć</span><span class="vl" style="font-size:10px">/config/www/smartinghome/</span></div>
               <div class="dr"><span class="lb">Dokumentacja</span><span class="vl"><a href="https://smartinghome.pl/hems/" target="_blank" style="color:#00d4ff">smartinghome.pl/hems</a></span></div>
               <div class="dr"><span class="lb">Wsparcie</span><span class="vl"><a href="https://github.com/GregECAT/smartinghome-homeassistant/issues" target="_blank" style="color:#00d4ff">GitHub Issues</a></span></div>

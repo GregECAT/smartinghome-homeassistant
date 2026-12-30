@@ -70,6 +70,7 @@ _UNKNOWN_WITHOUT_GRID = (
 )
 RECONCILE_MIN_KWH = 0.3
 FULL_SOC = 99.0  # % — "battery full" for the daily full-time log  # below this the counters and the integration agree
+PV_UNKNOWN_SHARE = 0.05   # of the time counted; a month forgives a silent afternoon, a day does not
 _STATE_KEYS = ("soc_start", "soc_end", "capacity")  # per-day states, never summed
 _MONEY_KEYS = (
     "import", "export", "import_offpeak", "import_cost", "export_revenue",
@@ -93,6 +94,7 @@ class Sample:
     import_total: float | None = None
     export_total: float | None = None
     mppt_w: tuple[float | None, ...] = ()   # per-MPPT PV power (pv1..pv4)
+    pv_known: bool = True   # False: the inverter is silent, pv_w is the least that explains the meter
 
 
 @dataclass
@@ -249,6 +251,9 @@ class EnergyLedger:
         above the ledger is booked as one aggregate interval: PV serves the house
         first, then the battery, then the grid (same rule as split_flows). Running
         it again adds nothing — afterwards the ledger matches the counters.
+        Without a battery the grid counters tell more: what was sold came from the
+        roof. With the production unknown (a silent inverter) that is the least it
+        gave; the rest is added when its counter is back.
         """
         rec = self._record(day)
         v = rec.values
@@ -271,7 +276,11 @@ class EnergyLedger:
         pv, load = miss("pv"), miss("load")
         chg, dis = miss("charge"), miss("discharge")
         imp, exp = miss("import"), miss("export")
-        if counted.get("import") is not None and counted.get("export") is not None:
+        both = counted.get("import") is not None and counted.get("export") is not None
+        pv_known = battery or not both or counted.get("pv") is not None
+        if both:
+            if not pv_known:
+                pv = max(exp, load + exp - imp)
             # The inverter's battery counters undercount (2026-10-02: SOC 99 → 10 %
             # ≈ 9.4 kWh, the counter 7.4; a midday charge 12 → 99 % missing from
             # it). PV, load and the grid meter are reliable — the battery's share
@@ -282,10 +291,13 @@ class EnergyLedger:
             else:
                 load = max(0.0, load - net)  # nothing to store it: the house used the balance
         if max(pv, load, chg, dis) < RECONCILE_MIN_KWH and max(imp, exp) < RECONCILE_MIN_KWH:
+            if pv_known and "pv_unknown_min" in v:  # the counters agree: nothing was missed
+                rec.add("covered_min", v.pop("pv_unknown_min"))
+                self._dirty = True
             if self._topup_mppt(rec, mppt_weights):
                 self._dirty = True
             return {}
-        pv_home = min(pv, load)
+        pv_home = min(max(pv - exp, 0.0) if both and not battery else pv, load)
         rest_home = load - pv_home
         pv_rest = pv - pv_home
         f = {
@@ -324,8 +336,11 @@ class EnergyLedger:
             rec.add("export_revenue", exp * max(0.0, sell_price))
         rec.add("gap_load", load)
         rec.add("gap_pv", pv)  # per-MPPT energy of the gap is unknown
-        # the day is complete again up to now
-        v["covered_min"] = max(v.get("covered_min", 0.0), elapsed_min)
+        if pv_known:  # the day is complete again up to now
+            v["covered_min"] = max(v.get("covered_min", 0.0), elapsed_min)
+            v.pop("pv_unknown_min", None)
+        else:
+            v["pv_unknown_min"] = max(0.0, elapsed_min - v.get("covered_min", 0.0))
         self._dirty = True
         return {"pv": pv, "load": load, "charge": chg, "discharge": dis, "import": imp, "export": exp}
 
@@ -406,7 +421,7 @@ class EnergyLedger:
         kwh = {k: (f0[k] + f1[k]) / 2 * hours / 1000.0 for k in f0}
         pv_kwh = (max(0.0, prev.pv_w) + max(0.0, cur.pv_w)) / 2 * hours / 1000.0
         load = kwh["home"]
-        rec.add("covered_min", hours * 60)
+        rec.add("covered_min" if prev.pv_known and cur.pv_known else "pv_unknown_min", hours * 60)
         for idx, (w0, w1) in enumerate(zip(prev.mppt_w, cur.mppt_w)):
             if w0 is not None and w1 is not None:
                 rec.add(f"mppt{idx + 1}", (max(0.0, w0) + max(0.0, w1)) / 2 * hours / 1000.0)
@@ -542,7 +557,12 @@ class EnergyLedger:
             out["soc_start"] = round(v["soc_start"])
         else:
             out["battery_efficiency_pct"] = None
-        out["coverage_h"] = round(v.get("covered_min", 0.0) / 60, 1)
+        covered, unknown = v.get("covered_min", 0.0), v.get("pv_unknown_min", 0.0)
+        out["coverage_h"] = round(covered / 60, 1)
+        # Hours with a silent inverter: PV and load are the least they were, their shares are not known
+        out["pv_unknown_h"] = round(unknown / 60, 1)
+        if unknown > PV_UNKNOWN_SHARE * (covered + unknown):
+            out["autarky_pct"] = out["self_consumption_pct"] = None
         out["pv_mppt_kwh"] = [round(v.get(f"mppt{i}", 0.0), 2) for i in range(1, 5) if f"mppt{i}" in v]
         if pv > 0.05 and not any(v.get(k) for k in ("load", "import", "export")):
             # Production only (no grid meter): the rest of the day is unknown, not zero

@@ -129,7 +129,7 @@ from .const import (
 from .arbitrage import buy_price as arb_buy_price
 from .battery_capacity import CAPACITY_KEY, battery_capacity_kwh, state_capacity_kwh
 from .alert_engine import Alert, AlertEngine
-from .energy_ledger import EnergyLedger, Sample
+from .energy_ledger import PV_UNKNOWN_SHARE, EnergyLedger, Sample
 from .load_forecast import LoadForecaster
 from .meter_device import num, to_base
 from .pv_forecast import PVForecaster
@@ -887,6 +887,12 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             counted[key] = current - base
         if not counted:
             return
+        if is_grid_only(self.entry.data):
+            counted["pv"] = 0.0  # no inverter: known, not missing
+        elif "pv" not in counted and not self._has_battery and self._read_power(self._sensor_map.get("pv_power", "")):
+            # Silent at midnight, so there is nothing to count from: its own count of the day. Only while
+            # it produces — before sunrise many inverters still show the day before
+            counted["pv"] = self._read_total(self._sensor_map.get("pv_today", ""))
         buy, peak = self._tariff_price(now)
         added = self.ledger.reconcile(
             now.date(), counted,
@@ -1128,6 +1134,11 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 return None
 
         pv, bat, grid = num(SENSOR_PV_POWER), num(SENSOR_BATTERY_POWER), num(SENSOR_GRID_POWER_TOTAL)
+        pv_known = pv is not None or is_grid_only(self.entry.data)
+        if pv is None and grid is not None and not self._has_battery:
+            # The inverter is silent, the meter is not: what is sold comes from the roof, what is
+            # bought goes to the house — at least that much
+            pv = max(grid, 0.0) if not pv_known else 0.0
         if pv is None or bat is None or grid is None:
             ledger.update_gap()
         else:
@@ -1152,6 +1163,7 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     num(eid) for i in range(1, 5)
                     if (eid := self._sensor_map.get(f"pv{i}_power"))
                 ),
+                pv_known=pv_known,
             ), cap)
         self._note_morning_forecast(now, data)
         self._note_plan_full_time(now, data)
@@ -1175,7 +1187,9 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         f_total = _safe_float(data.get("pv_forecast_today_total"))
         f_left = _safe_float(data.get("pv_forecast_remaining_today_total"))
         f_so_far = max(0.0, f_total - f_left)
-        pv_vs_fc = round(min(100.0, kpi["pv_kwh"] / f_so_far * 100), 1) if f_so_far >= 0.5 else None
+        # a production not seen for a while tells nothing about the forecast
+        pv_seen = kpi["pv_unknown_h"] <= PV_UNKNOWN_SHARE * (kpi["coverage_h"] + kpi["pv_unknown_h"])
+        pv_vs_fc = round(min(100.0, kpi["pv_kwh"] / f_so_far * 100), 1) if f_so_far >= 0.5 and pv_seen else None
         data["pv_forecast_accuracy_today"] = pv_vs_fc if pv_vs_fc is not None else 0.0
         data["pv_forecast_so_far_kwh"] = round(f_so_far, 2)
         score = EnergyLedger.score(kpi, pv_vs_fc)
@@ -1190,10 +1204,9 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Without a grid meter both are unknown, and so is the balance
         data["energy_net_balance_today"] = None if cost is None or revenue is None else round(revenue - cost, 2)
         # Ledger-based values replace the older approximations
-        data["goodwe_autarky_today"] = kpi["autarky_pct"] if kpi["autarky_pct"] is not None else 0.0
-        data["goodwe_self_consumption_today"] = (
-            kpi["self_consumption_pct"] if kpi["self_consumption_pct"] is not None else 0.0
-        )
+        for key, share in (("goodwe_autarky_today", "autarky_pct"),
+                           ("goodwe_self_consumption_today", "self_consumption_pct")):
+            data[key] = kpi[share] if kpi[share] is not None else 0.0 if pv_seen else None
         data["goodwe_home_consumption_from_pv_today"] = kpi["pv_to_home_kwh"]
         data["load_day_kwh"] = kpi["load_day_kwh"]
         data["load_night_kwh"] = kpi["load_night_kwh"]

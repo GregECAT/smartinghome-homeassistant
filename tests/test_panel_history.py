@@ -285,6 +285,17 @@ def test_a_day_of_the_ledger_is_shown_from_the_ledger():
     assert "dane z" not in t["hist-date-label"] and "liczników" not in t["hist-date-label"]
 
 
+@pytest.mark.parametrize("day", ["2026-12-13", "2026-12-12"])
+def test_a_day_with_a_silent_inverter_shows_the_least_it_produced(day):
+    """The meter went on counting; the production is at least what it saw going out."""
+    ledger = _ledger({0: (2.0, 20.0, 1.0), 1: (2.0, 20.0, 1.0)})
+    for rec in ledger._days.values():
+        rec.values.update({"covered_min": 960.0, "pv_unknown_min": 330.0})
+    t = _day(day, ledger=ledger, stats=None)
+    assert (t["hist-pv-val"], t["hist-import-val"], t["hist-autarky-val"]) == ("≥ 2.0 kWh", "20.0 kWh", "—")
+    assert "falownik bez danych przez 5,5 h" in t["hist-date-label"] and "dane z" not in t["hist-date-label"]
+
+
 # ── a house without a grid meter ──
 
 GRID_TILES = ("import", "export", "selfuse", "cost", "rev", "sav", "bal", "autarky", "selfcons")

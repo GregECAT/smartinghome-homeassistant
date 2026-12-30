@@ -177,9 +177,10 @@ def test_the_balance_of_a_day_with_a_meter(monkeypatch):
     assert data["energy_net_balance_today"] == pytest.approx(4.4 * 0.5 - 20.0)
 
 
-def test_the_same_day_with_a_meter_is_counted_as_before():
+def test_the_same_day_with_a_meter():
+    """The house got from the roof what was not sold (12.4 until v1.127.2 — more than was left of it)."""
     kpi = el.EnergyLedger.summarise(_counted(pv=12.4, **{"import": 20.0, "export": 4.4}))
-    assert (kpi["load_kwh"], kpi["export_kwh"], kpi["pv_to_home_kwh"]) == (28.0, 4.4, 12.4)
+    assert (kpi["load_kwh"], kpi["export_kwh"], kpi["pv_to_home_kwh"]) == (28.0, 4.4, 8.0)
 
 
 def test_a_day_that_has_just_begun_is_a_day_of_zeros():
