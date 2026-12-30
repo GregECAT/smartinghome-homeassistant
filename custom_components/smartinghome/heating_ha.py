@@ -477,7 +477,9 @@ class HeatingManager:
                 "t_out_weather": None if self._weather_now is None else round(self._weather_now, 1),
                 "heating_needed": out.heating_needed, "dump": out.dump, "limiter": out.limiter, "note": out.note,
                 "buffer_first": out.buffer_first,
-                "valve": {"configured": self._valve_configured(), "position": round(valve.position),
+                "valve": {"configured": self._valve_configured(), "position": round(valve.position_at(now)),
+                          # a move in progress: its direction and where it ends (the panel counts on by itself)
+                          "moving": valve.moving(now), "target": round(valve.position), "run_s": round(valve.run_s),
                           "known": valve.known, "saturated": valve.saturated, "busy": now < valve.busy_until,
                           "busy_s": round(max(valve.busy_until - now, 0.0)), "homing_s": round(valve.homing_left_s(now)),
                           "run_last_h_s": round(valve.run_last_hour(now)),
@@ -628,6 +630,7 @@ class HeatingManager:
             ok = False
         verb = "otwieranie" if cmd.direction == "open" else "zamykanie"
         if ok:
+            self.ctrl.valve.interrupt(now)       # a move cut short counts only for the part that ran
             self.ctrl.valve.apply(cmd, now)
             self._watch_valve_move(cmd, now)
             if cmd.kind != "auto":
@@ -694,7 +697,7 @@ class HeatingManager:
     async def _valve_stop(self) -> bool:
         cfg = self.cfg
         self._cancel_motion()
-        self.ctrl.valve.busy_until = 0.0
+        self.ctrl.valve.interrupt(time.time())   # stopped half-way: the position is where it stands
         self.ctrl.valve_watch.stop(time.time())
         if cfg["valve_type"] == "cover" and cfg["valve_cover"]:
             if await hs.cover_stop(self.hass, cfg["valve_cover"]):
@@ -895,7 +898,7 @@ class HeatingManager:
                     raise ValueError("W trybie „Wyłączone” integracja niczego nie przełącza")
                 if not await self._valve_stop():
                     raise ValueError("Nie skonfigurowano siłownika zaworu")
-                self._log("Zawór: zatrzymany z panelu", now)
+                self._log(f"Zawór: zatrzymany z panelu na ok. {self.ctrl.valve.position:.0f} %", now)
             elif action == "valve_home":
                 if mode == "off" or not self._valve_configured():
                     raise ValueError("Kalibracja wymaga skonfigurowanego siłownika i trybu innego niż „Wyłączone”")

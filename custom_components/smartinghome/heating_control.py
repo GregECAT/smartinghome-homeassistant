@@ -301,6 +301,8 @@ class ValveController:
     retry_at: float = 0.0
     runs: deque = field(default_factory=lambda: deque(maxlen=400))
     moves: deque = field(default_factory=lambda: deque(maxlen=30))
+    # before the latest move: (position, known, over_open_s, over_close_s) — position_at() and interrupt()
+    start: tuple[float, bool, float, float] | None = None
 
     def dump(self) -> dict[str, Any]:
         return {"position": round(self.position, 1), "known": self.known,
@@ -324,8 +326,19 @@ class ValveController:
 
     def apply(self, cmd: ValveCommand, now: float) -> None:
         """Book a move into the position estimate (also for manual moves)."""
-        delta = cmd.seconds / self.run_s * 100.0
-        if cmd.direction == "open":
+        self.start = (self.position, self.known, self.over_open_s, self.over_close_s)
+        self._book(cmd.direction, cmd.seconds)
+        if cmd.kind == "home":
+            self.position, self.known = 0.0, True
+        self.busy_until = now + cmd.seconds
+        self.settle_until = now + cmd.seconds + SETTLE_S
+        self.runs.append((now, cmd.seconds))
+        self.moves.append({"ts": now, "dir": cmd.direction, "s": round(cmd.seconds, 1),
+                           "pos": round(self.position, 0), "kind": cmd.kind, "reason": cmd.reason})
+
+    def _book(self, direction: str, seconds: float) -> None:
+        delta = seconds / self.run_s * 100.0
+        if direction == "open":
             beyond = max(self.position + delta - 100.0, 0.0)
             self.position = min(self.position + delta, 100.0)
             self.over_open_s += beyond / 100.0 * self.run_s
@@ -335,15 +348,36 @@ class ValveController:
             self.position = max(self.position - delta, 0.0)
             self.over_close_s += beyond / 100.0 * self.run_s
             self.over_open_s = 0.0
-            if cmd.kind == "home" or self.over_close_s >= 5.0:
+            if self.over_close_s >= 5.0:
                 self.position, self.known = 0.0, True
-        if cmd.kind == "home":
-            self.position, self.known = 0.0, True
-        self.busy_until = now + cmd.seconds
-        self.settle_until = now + cmd.seconds + SETTLE_S
-        self.runs.append((now, cmd.seconds))
-        self.moves.append({"ts": now, "dir": cmd.direction, "s": round(cmd.seconds, 1),
-                           "pos": round(self.position, 0), "kind": cmd.kind, "reason": cmd.reason})
+
+    def moving(self, now: float) -> str:
+        """The direction of the move in progress, "" when the actuator stands."""
+        return str(self.moves[-1].get("dir") or "") if self.moves and now < self.busy_until else ""
+
+    def position_at(self, now: float) -> float:
+        """Where the valve is now. `position` is booked at the start of a move, so during one it is the destination."""
+        direction = self.moving(now)
+        if not direction or self.start is None:
+            return self.position
+        run = max(now - self.moves[-1]["ts"], 0.0) / self.run_s * 100.0
+        return _clamp(self.start[0] + (run if direction == "open" else -run), 0.0, 100.0)
+
+    def interrupt(self, now: float) -> None:
+        """The actuator was stopped, or got another command, half-way: count only the part of the move that ran."""
+        if self.moving(now) and self.start is not None:
+            move = self.moves[-1]
+            done = _clamp(now - move["ts"], 0.0, move["s"])
+            booked = self.known                  # False also when the Shelly refused a part of this move
+            self.position, was_known, self.over_open_s, self.over_close_s = self.start
+            self._book(move["dir"], done)
+            # from an unknown position only a whole stroke tells where the valve is
+            self.known = booked and (was_known or done >= self.run_s)
+            self.moves[-1] = {**move, "s": round(done, 1), "pos": round(self.position, 0)}
+            if self.runs:
+                self.runs[-1] = (self.runs[-1][0], done)
+            self.settle_until = now + SETTLE_S
+        self.busy_until = 0.0
 
     def undo(self, cmd: ValveCommand) -> None:
         """The actuator didn't take the command — take it back out of the estimate."""

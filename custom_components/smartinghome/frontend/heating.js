@@ -86,6 +86,17 @@ function fanDraw(hass, c, fan) {
   return { watts, known, drawing, missing: known && fan.on === true && !drawing && onFor >= 60 };
 }
 const mmss = (sec) => { const t = Math.max(Math.round(Number(sec) || 0), 0); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
+// The valve's opening now. The module sends it every 10 s; during a move the panel counts on from the last reading.
+const readAt = new WeakMap();
+const valvePos = (v, data) => {
+  const at = Number(v.position) || 0;
+  if (!v.busy || !v.moving || !(v.run_s > 0)) return Math.round(at);
+  if (data && !readAt.has(data)) readAt.set(data, Date.now());
+  const run = ((Date.now() - (readAt.get(data) ?? Date.now())) / 1000 / v.run_s) * 100;
+  const to = Number(v.target) || 0;
+  return Math.round(v.moving === "open" ? Math.min(at + run, Math.max(to, at)) : Math.max(at - run, Math.min(to, at)));
+};
+const valveWord = (v) => v.homing_s > 0 ? "▼ kalibracja" : v.moving === "open" ? `▲ otwiera do ${v.target}%` : v.moving === "close" ? `▼ zamyka do ${v.target}%` : "w ruchu";
 const WOOD_KINDS = { hard: "twarde (buk, dąb, grab, jesion)", mixed: "mieszane", soft: "miękkie (sosna, świerk, olcha, topola)" };
 const WOOD_UNITS = { mp: "zł / mp (metr przestrzenny)", m3: "zł / m³ (lity)", kg: "zł / kg" };
 const num = (v, d = 1) => (v == null || !Number.isFinite(Number(v)) ? "—" : Number(v).toLocaleString("pl-PL", { minimumFractionDigits: d, maximumFractionDigits: d }));
@@ -200,6 +211,7 @@ class SmartingHomeHeatingPanel extends HTMLElement {
 
   connectedCallback() {
     this._timer = setInterval(() => { if (!document.hidden) this._load(); }, REFRESH_MS);
+    this._valveTimer = setInterval(() => this._tickValve(), 1000);
     this._onFs = () => this._fsChanged();
     this._onResize = () => this._measure();
     this._onVis = () => { if (!document.hidden && this._isFs()) this._wake(true); };
@@ -214,8 +226,18 @@ class SmartingHomeHeatingPanel extends HTMLElement {
     }
   }
 
+  // the valve moves: its opening changes every second, between the readings
+  _tickValve() {
+    const v = (((this._data || {}).status || {}).control || {}).valve;
+    if (document.hidden || !v || !v.busy) return;
+    const pos = valvePos(v, this._data);
+    this.shadowRoot.querySelectorAll("[data-vpos]").forEach((el) => { el.textContent = pos; });
+    this.shadowRoot.querySelectorAll("[data-vbar]").forEach((el) => { el.style.width = `${pos}%`; });
+  }
+
   disconnectedCallback() {
     clearInterval(this._timer);
+    clearInterval(this._valveTimer);
     document.removeEventListener("fullscreenchange", this._onFs);
     document.removeEventListener("webkitfullscreenchange", this._onFs);
     document.removeEventListener("visibilitychange", this._onVis);
@@ -565,6 +587,7 @@ class SmartingHomeHeatingPanel extends HTMLElement {
         .t-m { font-size:14px; font-weight:600; }
         .t-s { fill:#94a3b8; font-size:12px; }
         .t-s2 { font-size:12.5px; font-weight:600; }
+        .t-v { fill:#e0e6ed; font-size:18px; font-weight:700; }
         svg text.t-in { fill:#0a1628; }
         svg text.dim { fill:#64748b; }
         .pc { fill:none; stroke:#060c18; stroke-width:13; stroke-linecap:round; stroke-linejoin:round; }
@@ -735,14 +758,13 @@ class SmartingHomeHeatingPanel extends HTMLElement {
   // editing — and a field left focused (a wall tablet) holds the cards back for a minute at most.
   // manual mode: a slider that drives the valve to a chosen opening (timed from the position estimate)
   _valveToHtml(v) {
-    const pos = Math.round(v.position ?? 0);
-    const want = this._vto ?? Math.round(pos / 5) * 5;
+    const want = this._vto ?? Math.round((v.busy ? v.target ?? v.position : v.position ?? 0) / 5) * 5;
     return `<div class="vto" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px;font-size:12px;color:#a0aec0">
       <span>Otwarcie zaworu:</span>
       <input type="range" id="vto" min="0" max="100" step="5" value="${want}" style="flex:1;min-width:140px" ${v.busy ? "disabled" : ""}>
       <b id="vtoval" style="color:#e0e6ed;min-width:44px;text-align:right">${want} %</b>
       <button class="btn sm" data-act="valveto" ${v.busy ? "disabled" : ""}>Ustaw</button>
-      <span class="muted" style="flex-basis:100%">teraz ${v.known ? "" : "~"}${pos} %${v.busy ? " · zawór w ruchu" : ""} · 0 % = zamknięty (bez ciepła z bufora), 100 % = pełne otwarcie</span>
+      <span class="muted" style="flex-basis:100%">teraz ${v.known ? "" : "~"}<span data-vpos>${valvePos(v, this._data)}</span> %${v.busy ? ` · ${valveWord(v)}` : ""} · 0 % = zamknięty (bez ciepła z bufora), 100 % = pełne otwarcie</span>
     </div>`;
   }
 
@@ -939,7 +961,7 @@ class SmartingHomeHeatingPanel extends HTMLElement {
     const yTop = 470 - 400 * hTop, yBot = 470 - 400 * hBot;
     const supC = tempColor(sup ?? top), retC = tempColor(ret ?? (sup != null ? sup - 10 : bot));
     const feedC = tempColor(fromBoiler ? tb : top);
-    const pos = Math.round(valve.position ?? 0);
+    const pos = valvePos(valve, this._data);
     // the hot-water coil sits in the lower part of the tank (as in the real one); its supply enters at y 430
     // buffer ports as plumbed (bobrek): the hot-water coil takes the very top (the hottest layer, y 108), the CH
     // circuit a little lower (y 170) — it mixes down anyway. Where the two lines cross, one hops over the other.
@@ -1065,7 +1087,8 @@ class SmartingHomeHeatingPanel extends HTMLElement {
       <path d="M575 154V170" stroke="#94a3b8" stroke-width="2"/>
       <rect x="564" y="136" width="22" height="18" rx="3" fill="#1e293b" stroke="${valve.busy ? "#f7b731" : "#64748b"}" class="${valve.busy ? "hotpulse" : ""}"/>
       <text x="575" y="149" text-anchor="middle" class="t-s">M</text>
-      <text x="593" y="150" class="t-s">${valve.configured ? `${valve.known ? "" : "~"}${pos}%` : "zawór"}</text>
+      ${valve.configured ? `<text x="592" y="152" class="t-v">${valve.known ? "" : "~"}<tspan data-vpos>${pos}</tspan>%</text>` : `<text x="593" y="150" class="t-s">zawór</text>`}
+      ${valve.configured && valve.busy && !lk.valve ? `<text x="592" y="131" class="t-lock">${valveWord(valve)}</text>` : ""}
       ${valve.configured && lk.valve ? `<text x="593" y="131" class="t-lock">🔒 blokada</text>` : ""}
       <circle cx="600" cy="315" r="4" fill="${retC}" stroke="#0f172a" stroke-width="1.5"/>`;
     // the return from the house: its probe's reading on the line, ΔT of the radiators when both are known
@@ -1306,12 +1329,12 @@ class SmartingHomeHeatingPanel extends HTMLElement {
     </div>`;
     html += this._scheduleHtml(st, ctl, c, true, hrs);   // the house temperatures: every HA user (everyone at home sets them)
     if (v.configured) {
-      const pos = v.position ?? 0;
-      html += `<div style="margin-top:14px; font-size:12px; color:#a0aec0">Zawór mieszający: <b style="color:#e0e6ed">${num(pos, 0)}%</b>
+      const pos = valvePos(v, this._data);
+      html += `<div style="margin-top:14px; font-size:12px; color:#a0aec0">Zawór mieszający: <b style="color:#e0e6ed"><span data-vpos>${pos}</span>%</b>
         ${v.known ? "(szacunek z czasu pracy)" : '<span class="pill hot">nieskalibrowany</span>'}
-        ${v.saturated === "open" ? '<span class="pill hot">w pełni otwarty — bufor za zimny</span>' : v.saturated === "close" ? '<span class="pill">zamknięty</span>' : ""}
-        ${v.busy ? '<span class="pill on">w ruchu</span>' : ""}
-        <div class="bar"><span style="width:${Math.min(Math.max(pos, 0), 100)}%; background:linear-gradient(90deg,#00d4ff,#e67e22)"></span></div></div>`;
+        ${v.busy ? "" : v.saturated === "open" ? '<span class="pill hot">w pełni otwarty — bufor za zimny</span>' : v.saturated === "close" ? '<span class="pill">zamknięty</span>' : ""}
+        ${v.busy ? `<span class="pill on">${valveWord(v)}</span>` : ""}
+        <div class="bar"><span data-vbar style="width:${Math.min(Math.max(pos, 0), 100)}%; background:linear-gradient(90deg,#00d4ff,#e67e22)"></span></div></div>`;
     } else {
       html += `<div class="hint">Siłownik zaworu nie jest skonfigurowany — zadana temperatura zasilania jest podpowiedzią do ręcznego ustawienia zaworu.</div>`;
     }
