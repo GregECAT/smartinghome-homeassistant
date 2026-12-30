@@ -614,6 +614,20 @@ class SmartingHomePanel extends HTMLElement {
     }
     return null;
   }
+  /* ── The inverter says nothing ─────────
+     Its entity is there, but in daylight it has no reading (the cloud, the network): that is not 0 W.
+     After sunset many inverters go silent, and then nothing is produced. */
+  get _pvSilent() {
+    return this._nm("pv_power") === null && !!this._hass?.states?.[this._m("pv_power")]
+      && this._hass.states["sun.sun"]?.state === "above_horizon";
+  }
+  _pvText() { return this._pvSilent ? "—" : this._pw(this._nm("pv_power") || 0); }
+  // House use worked out from the grid and the production: without the latter it is at least what the house buys
+  _loadText() {
+    const load = this._nm("load_power") || 0;
+    if (!this._pvSilent || this._n(this._m("load_power")) !== null) return this._pw(load);
+    return load > 0 ? `≥ ${this._pw(load)}` : "—";
+  }
   _shN(key) { const id = this._shId(key); return id ? this._n(id) : null; }
   _shS(key) {
     const id = this._shId(key);
@@ -7828,9 +7842,10 @@ class SmartingHomePanel extends HTMLElement {
     } else { this._setText('at-pv-delta', '—'); }
 
     const pvAlert = alertFor('PV_ZERO');
-    const pvStatus = tileLevel(pvAlert);
+    const pvStatus = !pvAlert && this._pvSilent ? 'offline' : tileLevel(pvAlert);
     const sunUp = this._hass?.states?.['sun.sun']?.state === 'above_horizon';
-    const pvIssue = pvAlert ? `🔴 ${pvAlert.title}` : (sunUp ? '✅ Produkcja w normie' : '🌙 Noc — brak produkcji');
+    const pvIssue = pvAlert ? `🔴 ${pvAlert.title}` : this._pvSilent ? '⚫ Brak danych z falownika'
+      : sunUp ? '✅ Produkcja w normie' : '🌙 Noc — brak produkcji';
     this._setTileStatus('alert-tile-pv', pvStatus, 'at-pv-issue', pvIssue);
 
     // Battery tile
@@ -8935,6 +8950,19 @@ class SmartingHomePanel extends HTMLElement {
     }
   }
 
+  // Production, house use and surplus of this moment (Przegląd and Energia)
+  _updateLivePower() {
+    for (const id of ["v-en-pv-power", "v-en-pv-total", "v-en-forecast-now"]) this._setText(id, this._pvText());
+    this._setText("v-en-load-power", this._loadText());
+    const silent = this._pvSilent;
+    const surplus = (this._nm("pv_power") || 0) - (this._nm("load_power") || 0);
+    for (const id of ["v-surplus", "v-en-surplus"]) {
+      this._setText(id, silent ? "—" : `${surplus > 0 ? '+' : ''}${Math.round(surplus)} W`);
+      const el = this.shadowRoot.getElementById(id);
+      if (el) el.style.color = silent ? "#94a3b8" : surplus > 0 ? "#2ecc71" : "#e74c3c";
+    }
+  }
+
   _updateFlow() {
     const pv = this._nm("pv_power") || 0;
     const load = this._nm("load_power") || 0;
@@ -8943,8 +8971,8 @@ class SmartingHomePanel extends HTMLElement {
     const soc = this._nm("battery_soc") || 0;
 
     // PV
-    this._setText("v-pv", this._pw(pv));
-    this._setText("v-pv-today", `${this._fm("pv_today")} kWh`);
+    this._setText("v-pv", this._pvText());
+    this._setText("v-pv-today", this._pvSilent ? "brak danych z falownika" : `${this._fm("pv_today")} kWh`);
     // PV total kWh summary
     const pvTotalKwhEl = this.shadowRoot.getElementById("v-pv-total-kwh");
     const pvTodayVal = this._nm("pv_today");
@@ -8984,7 +9012,7 @@ class SmartingHomePanel extends HTMLElement {
     this._renderSubstringBoxes();
 
     // Home / Load
-    this._setText("v-load", this._pw(load));
+    this._setText("v-load", this._loadText());
     // Load daily kWh
     const loadTodayEl = this.shadowRoot.getElementById("v-load-today");
     const loadTodayVal = this._nm("load_today") || this._s("sensor.today_load") || null;
@@ -9201,7 +9229,8 @@ class SmartingHomePanel extends HTMLElement {
     if (socEl) socEl.style.color = soc > 50 ? "#2ecc71" : soc > 20 ? "#f39c12" : "#e74c3c";
 
     // Inverter
-    this._setText("v-inv-p", this._pw(Math.abs(this._inverterAcW() || 0)));
+    const invW = this._inverterAcW();
+    this._setText("v-inv-p", invW === null && this._pvSilent ? "—" : this._pw(Math.abs(invW || 0)));
     this._setText("v-inv-t", !this._hasGridMeter && this._nm("inverter_temp") === null ? "" : `${this._fm("inverter_temp")}°C`);
 
     // Autarky / Self-consumption — from the backend energy ledger
@@ -9920,15 +9949,7 @@ class SmartingHomePanel extends HTMLElement {
       }
     }
 
-    // PV Surplus — calculate from live values (pv - load)
-    {
-      const pvNow = this._nm("pv_power") || 0;
-      const loadNow = this._nm("load_power") || 0;
-      const surplus = pvNow - loadNow;
-      this._setText("v-surplus", `${surplus > 0 ? '+' : ''}${Math.round(surplus)} W`);
-      const surplusEl = this.shadowRoot.getElementById("v-surplus");
-      if (surplusEl) surplusEl.style.color = surplus > 0 ? "#2ecc71" : "#e74c3c";
-    }
+    this._updateLivePower();
     // Net Grid — calculate from daily import/export
     {
       const imp = this._nm("grid_import_today") || 0;
@@ -9976,18 +9997,9 @@ class SmartingHomePanel extends HTMLElement {
     }
 
     // ROW 2: Real-time Power KPIs
-    const enPv = this._nm("pv_power") || 0;
     const enLoad = this._nm("load_power") || 0;
-    const enSurplus = enPv - enLoad;
     const enBatt = this._nm("battery_power") || 0;
     const enSoc = this._nm("battery_soc") || 0;
-    this._setText("v-en-pv-power", this._pw(enPv));
-    this._setText("v-en-load-power", this._pw(enLoad));
-    const surplusEl2 = this.shadowRoot.getElementById("v-en-surplus");
-    if (surplusEl2) {
-      this._setText("v-en-surplus", `${enSurplus > 0 ? '+' : ''}${Math.round(enSurplus)} W`);
-      surplusEl2.style.color = enSurplus > 0 ? "#2ecc71" : "#e74c3c";
-    }
     this._setText("v-en-batt-power", this._pw(Math.abs(enBatt)));
     // battery_power: + discharge / − charge
     const battDir = enBatt < -50 ? "ŁAD." : enBatt > 50 ? "ROZŁAD." : "STANDBY";
@@ -10016,7 +10028,6 @@ class SmartingHomePanel extends HTMLElement {
         }
       }
     }
-    this._setText("v-en-pv-total", this._pw(enPv));
     this._setText("v-en-pv-today2", pvToday !== null ? `${pvToday.toFixed(1)} kWh` : "— kWh");
 
     // Restore custom PV labels from settings
@@ -10126,7 +10137,6 @@ class SmartingHomePanel extends HTMLElement {
     this._setText("v-en-batt-discharge", `${enDischargeToday.toFixed(1)} kWh`);
 
     // ROW 5: PV Forecast extended
-    this._setText("v-en-forecast-now", this._pw(enPv));
     const fTodayKwh = fTodayVal ?? 0;
     // Forecast's own "remaining today" (forecast − actual hits 0 when PV beats the forecast)
     const fRemainingKwh = this._shN("pv_forecast_remaining_today_total") ?? Math.max(0, fTodayKwh - enPvToday);
@@ -15602,7 +15612,7 @@ class SmartingHomePanel extends HTMLElement {
             <!-- ℹ️ Info -->
             <div class="card" style="grid-column: 1 / -1">
               <div class="card-title">ℹ️ Informacje</div>
-              <div class="dr"><span class="lb">Wersja integracji</span><span class="vl">1.127.1</span></div>
+              <div class="dr"><span class="lb">Wersja integracji</span><span class="vl">1.127.2</span></div>
               <div class="dr"><span class="lb">Ścieżka zdjęć</span><span class="vl" style="font-size:10px">/config/www/smartinghome/</span></div>
               <div class="dr"><span class="lb">Dokumentacja</span><span class="vl"><a href="https://smartinghome.pl/hems/" target="_blank" style="color:#00d4ff">smartinghome.pl/hems</a></span></div>
               <div class="dr"><span class="lb">Wsparcie</span><span class="vl"><a href="https://github.com/GregECAT/smartinghome-homeassistant/issues" target="_blank" style="color:#00d4ff">GitHub Issues</a></span></div>

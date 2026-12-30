@@ -767,7 +767,7 @@ class SmartingHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         supply = num(data.get(SENSOR_PV_POWER))
         if supply is not None:
             supply += max(_safe_float(data.get(SENSOR_BATTERY_POWER)), 0.0)  # + discharge
-        elif is_grid_only(self.entry.data) and not meter.exported.rate_w(now):
+        elif is_grid_only(self.entry.data) and meter.exported.quiet(now):
             supply = 0.0  # no inverter and nothing sold: the house buys
         self._meter_live = live = meter.read(now, {p: self._read_power(e) for p, e in self._unsigned.items()}, supply)
         if not self._unsigned_grid:
