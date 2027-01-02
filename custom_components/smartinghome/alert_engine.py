@@ -63,6 +63,9 @@ SETTINGS_TTL_S = 60
 # the inverter must disconnect. Warn a little earlier so there's time to react.
 VOLT_WARN = 250.0
 VOLT_TRIP = 253.0
+# Below this a phase is gone, not low: running devices feed some volts back to a dead one.
+# The tile "Jakość sieci" uses the same number (PHASE_LOST_V in panel.js).
+PHASE_LOST_V = 160.0
 
 
 @dataclass
@@ -152,6 +155,7 @@ class AlertEngine:
         self._history: deque[dict[str, Any]] = deque(maxlen=HISTORY_LEN)
         self._sent: deque[dict[str, Any]] = deque(maxlen=50)
         self._volt: dict[str, deque[tuple[float, float]]] = {}
+        self._phases_seen: set[str] = set()  # phases that have had power since the start
         self._settings: dict[str, Any] = {}
         self._settings_ts = 0.0
         self._started = time.monotonic()
@@ -223,13 +227,13 @@ class AlertEngine:
         found: dict[str, Alert] = {}
         checks = (
             self._check_inverter_offline, self._check_control_lost, self._check_voltage,
-            self._check_grid_outage, self._check_frequency, self._check_inverter_temp,
+            self._check_phase_loss, self._check_grid_outage, self._check_frequency, self._check_inverter_temp,
             self._check_battery_temp, self._check_export_balance, self._check_pv_dead, self._check_pv_low,
             self._check_peak_import, self._check_planned_charge, self._check_autopilot_error,
         )
         if context.get("grid_only"):
             # No inverter, PV or battery — only grid-quality checks apply
-            checks = (self._check_voltage, self._check_grid_outage, self._check_frequency)
+            checks = (self._check_voltage, self._check_phase_loss, self._check_grid_outage, self._check_frequency)
         for check in checks:
             try:
                 alert = check(data, context, now_m)
@@ -467,6 +471,33 @@ class AlertEngine:
             causes=["Duży eksport PV w okolicy", "Słaby transformator / długa linia", "Mały pobór w sieci"],
             detected=f"Średnia 10-min {worst_phase} = {_pl(worst_avg)} V (norma ≤ {VOLT_TRIP:.0f} V)",
             resolved_text="Napięcie sieci wróciło do normy",
+        )
+
+    def _check_phase_loss(self, d, ctx, now_m) -> Alert | None:
+        """One or two phases without power while the rest of the house has it."""
+        read = {"L1": _num(d, SENSOR_GRID_VOLTAGE_L1), "L2": _num(d, SENSOR_GRID_VOLTAGE_L2),
+                "L3": _num(d, SENSOR_GRID_VOLTAGE_L3)}
+        volts = {phase: v for phase, v in read.items() if v is not None}
+        live = [phase for phase, v in volts.items() if v >= PHASE_LOST_V]
+        self._phases_seen.update(live)
+        dead = [phase for phase in volts if phase not in live]
+        if len(live) < 2:
+            # A house on one phase reports 0 V on the other two all its life
+            dead = [phase for phase in dead if phase in self._phases_seen]
+        if not live or not dead:
+            return None
+        gone = ", ".join(f"{phase}: {volts[phase]:.0f} V" for phase in dead)
+        rest = ", ".join(f"{phase}: {volts[phase]:.0f} V" for phase in live)
+        return Alert(
+            id="PHASE_LOSS", level="critical", source="Sieć", hold_s=60,
+            title=f"{'Zanik fazy' if len(dead) == 1 else 'Zanik faz'} {' i '.join(dead)}",
+            message=(f"{gone} (pozostałe — {rest}). Część gniazd i świateł nie działa, a urządzenia trójfazowe "
+                     "(pompa ciepła, płyta, silniki) mogą się uszkodzić."),
+            action=("Wyłącz urządzenia trójfazowe i sprawdź bezpieczniki. Jeśli są w porządku, zgłoś awarię "
+                    "do pogotowia energetycznego: 991"),
+            causes=["Przepalony bezpiecznik albo wyłączone zabezpieczenie jednej fazy", "Awaria po stronie operatora",
+                    "Poluzowany przewód w rozdzielnicy lub przy liczniku"],
+            resolved_text="Zasilanie wszystkich faz wróciło",
         )
 
     def _check_grid_outage(self, d, ctx, now_m) -> Alert | None:

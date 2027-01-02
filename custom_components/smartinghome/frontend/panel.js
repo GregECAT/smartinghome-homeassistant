@@ -626,22 +626,35 @@ class SmartingHomePanel extends HTMLElement {
     return this._nm("grid_power") === null
       && this._hass?.states?.[this._shId("synthetic_grid_power")]?.attributes?.details?.direction === null;
   }
-  // What the roof surely gives while the inverter is silent: without a battery all that is sold comes from it
-  get _pvLeast() { return this._pvSilent && !this._hasBattery ? Math.max(this._nm("grid_power") || 0, 0) : 0; }
+  /* ── The inverter's reading is older than the meter's ─────────
+     A cloud inverter tells its power every few minutes, the meter at once. When the sun comes out between
+     two readings the house sells more than it "makes", and production − export gives a use of 0 W. */
+  get _pvOld() {
+    const pv = this._nm("pv_power"), sold = this._nm("grid_power") || 0;
+    return !this._hasBattery && this._hasGridMeter && pv !== null && sold > 10 && sold >= pv
+      && this._hass?.states?.["sun.sun"]?.state === "above_horizon"
+      && this._n(this._m("load_power")) === null && (this._nm("load_power") || 0) <= 0;
+  }
+  // What the roof surely gives while the inverter is silent or late: without a battery all that is sold comes from it
+  get _pvLeast() { return (this._pvSilent || this._pvOld) && !this._hasBattery ? Math.max(this._nm("grid_power") || 0, 0) : 0; }
   _pvText() {
-    if (!this._pvSilent) return this._pw(this._nm("pv_power") || 0);
+    if (!this._pvSilent && !this._pvOld) return this._pw(this._nm("pv_power") || 0);
     return this._pvLeast > 10 ? `≥ ${this._pw(this._pvLeast)}` : "—";
   }
   // House use worked out from the grid and the production: without the latter it is at least what the house buys
   _loadText() {
     if (this._gridWaiting && this._nm("load_power") === null) return "—";
-    const load = this._nm("load_power") || 0;
+    if (this._pvOld) return "nieznane";
+    const pv = this._nm("pv_power"), sold = this._nm("grid_power");
+    // a new reading of the inverter is here at once, the use worked out from it up to 30 s later
+    const load = this._nm("load_power") ?? (pv !== null && sold > 10 && !this._hasBattery && this._hasGridMeter ? Math.max(pv - sold, 0) : 0);
     if (!this._pvSilent || this._n(this._m("load_power")) !== null) return this._pw(load);
     return load > 0 ? `≥ ${this._pw(load)}` : this._nm("grid_power") === null ? "—" : "nieznane";
   }
   // Why the use of this moment is missing or only a lower limit
   _loadNote() {
     if (this._gridWaiting && this._nm("load_power") === null) return "Czekam, aż licznik poda kierunek.";
+    if (this._pvOld) return "Czekam na nowy odczyt falownika — do sieci idzie więcej, niż podał ostatnio.";
     if (!this._hasGridMeter || !this._pvSilent || this._n(this._m("load_power")) !== null) return "";
     if (this._nm("grid_power") === null) return "";
     return this._nm("load_power") > 0
@@ -5836,7 +5849,7 @@ class SmartingHomePanel extends HTMLElement {
     const pvPower = this._nm("pv_power") || 0;
     const gridPower = -(this._nm("grid_power") || 0);  // grid_power: + export → here + import / − export
     // house use unknown → no surplus to spend (the backend decides the same way)
-    const surplus = this._hasGridMeter ? pvPower - (this._nm("load_power") || 0) : 0;
+    const surplus = this._pvOld ? -gridPower : this._hasGridMeter ? pvPower - (this._nm("load_power") || 0) : 0;
     const v1 = this._nm("voltage_l1") || 0;
     const v2 = this._nm("voltage_l2") || 0;
     const v3 = this._nm("voltage_l3") || 0;
@@ -7895,7 +7908,7 @@ class SmartingHomePanel extends HTMLElement {
     this._setText('at-grid-l3', vl3 !== null ? `${vl3.toFixed(1)}V` : '—');
 
     // Norm: 230 V +10 % = 253 V as a 10-minute average (backend tracks the average)
-    const gridAlert = alertFor('GRID_VOLTAGE', 'GRID_OUTAGE', 'GRID_FREQUENCY');
+    const gridAlert = alertFor('PHASE_LOSS', 'GRID_VOLTAGE', 'GRID_OUTAGE', 'GRID_FREQUENCY');
     const gridStatus = tileLevel(gridAlert);
     const gridIssue = gridAlert ? `${gridAlert.level === 'critical' ? '🔴' : '🟠'} ${gridAlert.title}` : '✅ Napięcia w normie (≤ 253 V)';
     this._setTileStatus('alert-tile-grid', gridStatus, 'at-grid-issue', gridIssue);
@@ -8713,6 +8726,49 @@ class SmartingHomePanel extends HTMLElement {
       .catch(() => {});
   }
 
+  /* ── Grid quality tile ──────────────────── */
+  // Voltage of every phase (PN-EN 50160: 230 V ±10 %) and the frequency; the worst phase decides.
+  // The meter's power factor says nothing for a prosumer whose exchange is often ~0 W.
+  _gridQuality() {
+    const PHASE_LOST_V = 160;  // the same number as in alert_engine.py
+    const all = [1, 2, 3].map(i => {
+      const v = this._nm(`voltage_l${i}`);
+      return { name: `L${i}`, v, live: v !== null && v >= PHASE_LOST_V, measured: v !== null || !!this._hass?.states?.[this._m(`voltage_l${i}`)] };
+    });
+    const live = all.filter(p => p.live);
+    if (!live.length) return null;
+    // 0 V next to a single live phase is a house on one phase, unless the alarm knows better
+    const three = live.length > 1 || this._runAnomalyEngine().some(a => a.id === 'PHASE_LOSS');
+    const phases = (three ? all.filter(p => p.measured) : live).map(p => ({ ...p,
+      level: p.v === null ? 'silent' : !p.live ? 'lost' : p.v > 253 || p.v < 207 ? 'bad' : p.v > 248 || p.v < 212 ? 'near' : 'ok' }));
+    const freq = this._nm('grid_frequency');
+    const freqBad = freq !== null && (freq < 49.8 || freq > 50.2);
+    const at = level => phases.filter(p => p.level === level).map(p => p.name);
+    const named = (text, level) => (three && at(level).length ? `${text}: ${at(level).join(', ')}` : text);
+    const [text, color] = at('lost').length ? [`🔴 ${at('lost').length > 1 ? 'Zanik faz' : 'Zanik fazy'} ${at('lost').join(', ')}`, '#e74c3c']
+      : at('bad').length || freqBad ? [named('🔴 Poza normą', 'bad'), '#e74c3c']
+      : at('silent').length ? [named('⚠️ Brak odczytu', 'silent'), '#f59e0b']
+      : at('near').length ? [named('⚠️ Blisko granicy', 'near'), '#f59e0b'] : ['✅ W normie', '#2ecc71'];
+    return { phases, color, label: text + (freq !== null ? ` · ${freq.toFixed(2)} Hz` : '') };
+  }
+
+  _updateGridQuality() {
+    const valueEl = this.shadowRoot.getElementById('sh-pf-val');
+    const labelEl = this.shadowRoot.getElementById('sh-pf-label');
+    if (!valueEl) return;
+    const q = this._gridQuality();
+    if (labelEl) { labelEl.textContent = q ? q.label : '—'; labelEl.style.color = q ? q.color : ''; }
+    if (!q) { valueEl.textContent = '—'; return; }
+    const colors = { ok: '#2ecc71', near: '#f59e0b', bad: '#e74c3c', lost: '#e74c3c', silent: '#94a3b8' };
+    const volts = p => `<span style="color:${colors[p.level]}">${p.v === null ? '—' : p.v.toFixed(0)}</span>`;
+    const unit = '<span style="font-size:11px; font-weight:400; color:#94a3b8">V</span>';
+    // One unit for all: three numbers have to fit side by side on a phone
+    valueEl.innerHTML = q.phases.length === 1 ? `${volts(q.phases[0])} ${unit}`
+      : `<div style="display:flex; align-items:baseline; gap:clamp(6px, 2vw, 18px); font-size:clamp(14px, 3.8vw, 20px)">${q.phases.map(p => `
+          <div><div style="font-size:9px; font-weight:600; color:#94a3b8">${p.name}</div>${volts(p)}</div>`).join('')}
+          <div><div style="font-size:9px">&nbsp;</div>${unit}</div></div>`;
+  }
+
   /* ── System Health Card ─────────────────── */
   _updateSystemHealth() {
     const _findHealth = (suffixes) => {
@@ -8762,26 +8818,7 @@ class SmartingHomePanel extends HTMLElement {
       }
     }
 
-    // Grid quality — voltage (PN-EN 50160: 230 V ±10 %) and frequency. The meter's
-    // power factor says nothing for a prosumer whose exchange is often ~0 W.
-    {
-      const pfEl = this.shadowRoot.getElementById('sh-pf-val');
-      const pfLabel = this.shadowRoot.getElementById('sh-pf-label');
-      const volts = [1, 2, 3].map(i => this._nm(`voltage_l${i}`)).filter(v => v !== null && v > 100);
-      const freq = this._nm('grid_frequency');
-      if (pfEl && volts.length) {
-        const vmax = Math.max(...volts), vmin = Math.min(...volts);
-        const freqOk = freq === null || (freq >= 49.8 && freq <= 50.2);
-        const lvl = (vmax > 253 || vmin < 207 || !freqOk) ? 2 : (vmax > 248 || vmin < 212) ? 1 : 0;
-        const color = ['#2ecc71', '#f59e0b', '#e74c3c'][lvl];
-        pfEl.textContent = vmax.toFixed(0);
-        pfEl.style.color = color;
-        if (pfLabel) {
-          pfLabel.textContent = ['✅ W normie', '⚠️ Blisko granicy', '🔴 Poza normą'][lvl] + (freq !== null ? ` · ${freq.toFixed(2)} Hz` : '');
-          pfLabel.style.color = color;
-        }
-      }
-    }
+    this._updateGridQuality();
 
     // Diagnostics — inverter error/warning codes (diag_status_code is a bitmap of
     // operating states such as "export limit set", not errors)
@@ -8979,8 +9016,8 @@ class SmartingHomePanel extends HTMLElement {
   _updateLivePower() {
     for (const id of ["v-en-pv-power", "v-en-pv-total", "v-en-forecast-now"]) this._setText(id, this._pvText());
     this._setText("v-en-load-power", this._loadText());
-    // Without a battery the surplus is what the meter shows, also when the inverter says nothing
-    const byMeter = this._pvSilent && !this._hasBattery && this._nm("grid_power") !== null;
+    // Without a battery the surplus is what the meter shows, also when the inverter says nothing or is late
+    const byMeter = (this._pvSilent || this._pvOld) && !this._hasBattery && this._nm("grid_power") !== null;
     const silent = (this._pvSilent && !byMeter) || (this._gridWaiting && this._nm("load_power") === null);
     const surplus = byMeter ? this._nm("grid_power") : (this._nm("pv_power") || 0) - (this._nm("load_power") || 0);
     for (const id of ["v-surplus", "v-en-surplus"]) {
@@ -8999,7 +9036,8 @@ class SmartingHomePanel extends HTMLElement {
 
     // PV
     this._setText("v-pv", this._pvText());
-    this._setText("v-pv-today", !this._pvSilent ? `${this._fm("pv_today")} kWh`
+    const pvOld = this._pvOld;
+    this._setText("v-pv-today", !this._pvSilent ? `${this._fm("pv_today")} kWh${pvOld ? ` · ostatni odczyt falownika: ${this._pw(pv)}` : ""}`
       : `brak danych z falownika${this._pvLeast > 10 ? " — tyle na pewno idzie do sieci" : ""}`);
     // PV total kWh summary
     const pvTotalKwhEl = this.shadowRoot.getElementById("v-pv-total-kwh");
@@ -9261,7 +9299,7 @@ class SmartingHomePanel extends HTMLElement {
 
     // Inverter
     const invW = this._inverterAcW();
-    this._setText("v-inv-p", invW === null && this._pvSilent ? "—" : this._pw(Math.abs(invW || 0)));
+    this._setText("v-inv-p", invW === null && this._pvSilent ? "—" : pvOld ? this._pvText() : this._pw(Math.abs(invW || 0)));
     this._setText("v-inv-t", !this._hasGridMeter && this._nm("inverter_temp") === null ? "" : `${this._fm("inverter_temp")}°C`);
 
     // Autarky / Self-consumption — from the backend energy ledger
@@ -9283,7 +9321,7 @@ class SmartingHomePanel extends HTMLElement {
     this._flow("fl-pv-inv-bolt", pv > 10 && pvSurplus, pv);
     
     // without a meter nobody knows how much of the production the house takes — it flows there first
-    this._flow("fl-inv-load", metered ? load > 10 : pv > 10, metered ? load : pv);
+    this._flow("fl-inv-load", metered ? load > 10 || this._pvOld : pv > 10, metered ? load : pv);
     this._flow("fl-grid-inv", grid > 10, grid);
     this._flow("fl-inv-grid", grid < -10, Math.abs(grid));
     
@@ -12473,12 +12511,9 @@ class SmartingHomePanel extends HTMLElement {
                 <div style="font-size:10px; margin-top:4px; font-weight:600" id="sh-inv-thermal">—</div>
               </div>
               <!-- Grid Quality -->
-              <div id="sh-grid-tile" style="background:rgba(255,255,255,0.03); border-radius:10px; padding:12px; border:1px solid rgba(255,255,255,0.06)">
+              <div id="sh-grid-tile" title="Napięcie każdej fazy. Ocenę daje najgorsza z nich, norma to 207–253 V." style="background:rgba(255,255,255,0.03); border-radius:10px; padding:12px; border:1px solid rgba(255,255,255,0.06)">
                 <div style="font-size:9px; color:#64748b; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:6px">⚡ Jakość sieci</div>
-                <div style="display:flex; align-items:baseline; gap:4px">
-                  <div style="font-size:22px; font-weight:800" id="sh-pf-val">—</div>
-                  <div style="font-size:11px; color:#94a3b8">V maks.</div>
-                </div>
+                <div style="font-size:22px; font-weight:800" id="sh-pf-val">—</div>
                 <div style="font-size:10px; margin-top:4px; font-weight:600" id="sh-pf-label">—</div>
               </div>
               <!-- Diagnostics -->
@@ -15646,7 +15681,7 @@ class SmartingHomePanel extends HTMLElement {
             <!-- ℹ️ Info -->
             <div class="card" style="grid-column: 1 / -1">
               <div class="card-title">ℹ️ Informacje</div>
-              <div class="dr"><span class="lb">Wersja integracji</span><span class="vl">1.127.4</span></div>
+              <div class="dr"><span class="lb">Wersja integracji</span><span class="vl">1.127.5</span></div>
               <div class="dr"><span class="lb">Ścieżka zdjęć</span><span class="vl" style="font-size:10px">/config/www/smartinghome/</span></div>
               <div class="dr"><span class="lb">Dokumentacja</span><span class="vl"><a href="https://smartinghome.pl/hems/" target="_blank" style="color:#00d4ff">smartinghome.pl/hems</a></span></div>
               <div class="dr"><span class="lb">Wsparcie</span><span class="vl"><a href="https://github.com/GregECAT/smartinghome-homeassistant/issues" target="_blank" style="color:#00d4ff">GitHub Issues</a></span></div>
